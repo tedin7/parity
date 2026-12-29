@@ -1,0 +1,111 @@
+/// Unit and roundtrip tests for the pure-Blood `parity` package.
+namespace parity
+
+priv fn solid_image(w: u32, h: u32, c: Rgb) -> image.Image {
+    let px = Vec.with_capacity<u8>(w.to_u64() * h.to_u64() * 4u64)
+    for _ in 0u64..(w.to_u64() * h.to_u64()) {
+        px.push(c.r)
+        px.push(c.g)
+        px.push(c.b)
+        px.push(255u8)
+    }
+    image.Image { w, h, pixels: move px }
+}
+
+priv fn paint_box(mut img: image.Image, x0: u32, y0: u32, bw: u32, bh: u32, c: Rgb) {
+    for y in y0..(y0 + bh) {
+        if y >= img.h { break }
+        for x in x0..(x0 + bw) {
+            if x >= img.w { break }
+            let off = (y.to_u64() * img.w.to_u64() + x.to_u64()) * 4u64
+            img.pixels[off] = c.r
+            img.pixels[off + 1u64] = c.g
+            img.pixels[off + 2u64] = c.b
+            img.pixels[off + 3u64] = 255u8
+        }
+    }
+}
+
+test "parse hex rgb variants" {
+    assert parse_hex_rgb("#F9F8F6") == .Some(Rgb.new(249u8, 248u8, 246u8))
+    assert parse_hex_rgb("0xFFF9F8F6") == .Some(Rgb.new(249u8, 248u8, 246u8))
+    assert parse_hex_rgb("0xC67139") == .Some(Rgb.new(198u8, 113u8, 57u8))
+    assert parse_hex_rgb("201e1d") == .Some(Rgb.new(32u8, 30u8, 29u8))
+    assert parse_hex_rgb("not-hex") == .None
+    assert Rgb.new(249u8, 248u8, 246u8).hex() == "#F9F8F6"
+}
+
+test "compare palette classifies exact minor and mismatch" {
+    let pairs: [PalettePair; 3] = [
+        PalettePair { name: "bgCanvas", reference: Rgb.new(249u8, 248u8, 246u8), candidate: Rgb.new(249u8, 248u8, 246u8) }
+        PalettePair { name: "bgElevated", reference: Rgb.new(255u8, 255u8, 255u8), candidate: Rgb.new(252u8, 252u8, 251u8) }
+        PalettePair { name: "accent", reference: Rgb.new(198u8, 113u8, 57u8), candidate: Rgb.new(180u8, 100u8, 50u8) }
+    ]
+    let findings = compare_palette(pairs, 2u8, 8u8)
+    assert findings.len() == 2u64
+    assert findings[0].component == "Palette.bgElevated"
+    assert findings[0].severity == .Minor
+    assert findings[1].component == "Palette.accent"
+    assert findings[1].severity == .Mismatch
+}
+
+test "compare frames exact match passes" {
+    let a = solid_image(120u32, 80u32, Rgb.new(249u8, 248u8, 246u8))
+    paint_box(mut a, 20u32, 20u32, 16u32, 16u32, Rgb.new(32u8, 30u8, 29u8))
+    let b = solid_image(120u32, 80u32, Rgb.new(249u8, 248u8, 246u8))
+    paint_box(mut b, 20u32, 20u32, 16u32, 16u32, Rgb.new(32u8, 30u8, 29u8))
+
+    let specs: [ComponentSpec; 1] = [
+        ComponentSpec { name: "IconBox", rect: NormRect.full(), kind: .Icons }
+    ]
+    let res = compare_frames(a, b, specs, Thresholds.default())?
+    assert res.len() == 1u64
+    assert res[0].severity == .Pass
+    assert res[0].bg_delta == 0u8
+    assert res[0].edge_sim > 0.99
+    assert res[0].pixel_diff_pct == 0.0
+}
+
+test "compare frames detects bg shift and thin ink" {
+    let a = solid_image(120u32, 80u32, Rgb.new(255u8, 255u8, 255u8))
+    paint_box(mut a, 10u32, 10u32, 24u32, 24u32, Rgb.new(32u8, 30u8, 29u8))
+    let b = solid_image(120u32, 80u32, Rgb.new(245u8, 244u8, 240u8))
+    paint_box(mut b, 10u32, 10u32, 24u32, 24u32, Rgb.new(120u8, 118u8, 115u8))
+
+    let specs: [ComponentSpec; 1] = [
+        ComponentSpec { name: "Card", rect: NormRect.full(), kind: .Card }
+    ]
+    let res = compare_frames(a, b, specs, Thresholds.default())?
+    assert res[0].severity == .Mismatch
+    assert res[0].bg_delta >= 10u8
+    assert res[0].cand_p01 > res[0].ref_p01 + 60.0
+}
+
+test "contact sheet png roundtrips and reports markdown json" {
+    let a = solid_image(160u32, 100u32, Rgb.new(249u8, 248u8, 246u8))
+    paint_box(mut a, 20u32, 20u32, 30u32, 30u32, Rgb.new(198u8, 113u8, 57u8))
+    let b = solid_image(160u32, 100u32, Rgb.new(249u8, 248u8, 246u8))
+    paint_box(mut b, 26u32, 20u32, 30u32, 30u32, Rgb.new(198u8, 113u8, 57u8))
+
+    let specs: [ComponentSpec; 1] = [
+        ComponentSpec { name: "Header", rect: NormRect.full(), kind: .Chrome }
+    ]
+    let regions = compare_frames(a, b, specs, Thresholds.default())?
+    let png = render_contact_sheet_png(a, b, specs, regions, SheetOptions.default())?
+    let decoded = image.decode(png, image.Caps.default())?
+    assert decoded.w > 1200u32
+    assert decoded.h > 80u32
+
+    let report = AuditReport {
+        title: "Test Parity"
+        reference_label: "Ref"
+        candidate_label: "Cand"
+        tokens: []
+        regions
+    }
+    let md = format_markdown(report)
+    assert md.contains("# Test Parity")
+    assert md.contains("`Header`")
+    let js = format_json(report)
+    assert js.contains("\"Test Parity\"")
+}

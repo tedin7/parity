@@ -1,0 +1,288 @@
+/// Pixel-forensic region comparison built on official Blood `image`.
+namespace parity
+
+priv fn clamp_u32(v: i64, lo: u32, hi: u32) -> u32 {
+    if v < lo.to_i64() { return lo }
+    if v > hi.to_i64() { return hi }
+    v.to_u32()
+}
+
+priv fn sqrt_f64(x: f64) -> f64 {
+    if x <= 0.0 { return 0.0 }
+    let g = x
+    if g > 1.0 { g = g * 0.5 }
+    for _ in 0u64..32u64 {
+        let next = 0.5 * (g + x / g)
+        if next == g { break }
+        g = next
+    }
+    g
+}
+
+priv fn abs_f32(x: f32) -> f32 {
+    if x < 0.0 { -x } else { x }
+}
+
+/// Crop a normalized `[0.0, 1.0]` rectangle from an RGBA8 image.
+pub fn crop_norm(src: view image.Image, rect: NormRect) -> image.Image fails { image.Error } {
+    if src.w == 0u32 || src.h == 0u32 { fail image.Error.Malformed }
+    let need = src.w.to_u64() * src.h.to_u64() * 4u64
+    if src.pixels.len() < need { fail image.Error.Malformed }
+
+    let x0 = clamp_u32((rect.x0 * src.w.to_f32()).to_i64(), 0u32, src.w - 1u32)
+    let y0 = clamp_u32((rect.y0 * src.h.to_f32()).to_i64(), 0u32, src.h - 1u32)
+    let x1 = clamp_u32((rect.x1 * src.w.to_f32()).to_i64(), x0 + 1u32, src.w)
+    let y1 = clamp_u32((rect.y1 * src.h.to_f32()).to_i64(), y0 + 1u32, src.h)
+    let cw = x1 - x0
+    let ch = y1 - y0
+    let out = Vec.with_capacity<u8>(cw.to_u64() * ch.to_u64() * 4u64)
+    let src_stride = src.w.to_u64() * 4u64
+    for y in y0..y1 {
+        let row_off = y.to_u64() * src_stride + x0.to_u64() * 4u64
+        let row_end = row_off + cw.to_u64() * 4u64
+        for off in row_off..row_end {
+            out.push(src.pixels[off])
+        }
+    }
+    image.Image { w: cw, h: ch, pixels: move out }
+}
+
+priv fn hist_percentile_u8(hist: [u64; 256], total: u64, pct_num: u64, pct_den: u64) -> u8 {
+    if total == 0u64 { return 0u8 }
+    let target = (total * pct_num) / pct_den
+    let acc = 0u64
+    for b in 0u64..256u64 {
+        acc += hist[b]
+        if acc > target {
+            return b.to_u8()
+        }
+    }
+    255u8
+}
+
+priv fn hist_percentile_lum(hist: [u64; 766], total: u64, pct_num: u64, pct_den: u64) -> f32 {
+    if total == 0u64 { return 0.0 }
+    let target = (total * pct_num) / pct_den
+    let acc = 0u64
+    for b in 0u64..766u64 {
+        acc += hist[b]
+        if acc > target {
+            return b.to_f32() / 3.0
+        }
+    }
+    255.0
+}
+
+@derive(Copy)
+priv struct CropStats {
+    bg: Rgb
+    p01: f32
+    p05: f32
+    dark_pct: f32
+    accent_pct: f32
+}
+
+priv fn measure_crop(img: view image.Image) -> CropStats {
+    let hr: [u64; 256] = [0u64; 256]
+    let hg: [u64; 256] = [0u64; 256]
+    let hb: [u64; 256] = [0u64; 256]
+    let hlum: [u64; 766] = [0u64; 766]
+    let npix = img.w.to_u64() * img.h.to_u64()
+    let dark_cnt = 0u64
+    let accent_cnt = 0u64
+    for i in 0u64..npix {
+        let off = i * 4u64
+        let r = img.pixels[off]
+        let g = img.pixels[off + 1u64]
+        let b = img.pixels[off + 2u64]
+        hr[r.to_u64()] += 1u64
+        hg[g.to_u64()] += 1u64
+        hb[b.to_u64()] += 1u64
+        let s = r.to_u64() + g.to_u64() + b.to_u64()
+        hlum[s] += 1u64
+        if s < 480u64 {
+            dark_cnt += 1u64
+        }
+        if r > 155u8 && g > 65u8 && r > b && (r - b) > 65u8 {
+            accent_cnt += 1u64
+        }
+    }
+    let bg = Rgb {
+        r: hist_percentile_u8(hr, npix, 90u64, 100u64)
+        g: hist_percentile_u8(hg, npix, 90u64, 100u64)
+        b: hist_percentile_u8(hb, npix, 90u64, 100u64)
+    }
+    let p01 = hist_percentile_lum(hlum, npix, 1u64, 100u64)
+    let p05 = hist_percentile_lum(hlum, npix, 5u64, 100u64)
+    let denom = if npix == 0u64 { 1.0 } else { npix.to_f32() }
+    CropStats {
+        bg
+        p01
+        p05
+        dark_pct: (dark_cnt.to_f32() * 100.0) / denom
+        accent_pct: (accent_cnt.to_f32() * 100.0) / denom
+    }
+}
+
+priv fn pixel_luma(img: view image.Image, x: u32, y: u32) -> f64 {
+    let off = (y.to_u64() * img.w.to_u64() + x.to_u64()) * 4u64
+    let r = img.pixels[off].to_f64()
+    let g = img.pixels[off + 1u64].to_f64()
+    let b = img.pixels[off + 2u64].to_f64()
+    (r + g + b) / 3.0
+}
+
+/// Cosine similarity of Sobel gradient magnitudes across two same-sized RGBA8 images.
+pub fn edge_similarity(a: view image.Image, b: view image.Image) -> f32 {
+    let w = if a.w < b.w { a.w } else { b.w }
+    let h = if a.h < b.h { a.h } else { b.h }
+    if w < 3u32 || h < 3u32 { return 1.0 }
+
+    // Downsample stride when crop is very large so large regions stay sub-millisecond.
+    let step_x: u32 = if w > 640u32 { w / 320u32 } else { 1u32 }
+    let step_y: u32 = if h > 480u32 { h / 240u32 } else { 1u32 }
+    let dot = 0.0
+    let na = 0.0
+    let nb = 0.0
+    let y = 1u32
+    while y + 1u32 < h {
+        let x = 1u32
+        while x + 1u32 < w {
+            let ax = pixel_luma(a, x + 1u32, y) - pixel_luma(a, x - 1u32, y)
+            let ay = pixel_luma(a, x, y + 1u32) - pixel_luma(a, x, y - 1u32)
+            let ea = sqrt_f64(ax * ax + ay * ay)
+
+            let bx = pixel_luma(b, x + 1u32, y) - pixel_luma(b, x - 1u32, y)
+            let by = pixel_luma(b, x, y + 1u32) - pixel_luma(b, x, y - 1u32)
+            let eb = sqrt_f64(bx * bx + by * by)
+
+            dot += ea * eb
+            na += ea * ea
+            nb += eb * eb
+            x += step_x
+        }
+        y += step_y
+    }
+    let da = sqrt_f64(na)
+    let db = sqrt_f64(nb)
+    if da < 1.0e-3 || db < 1.0e-3 {
+        return if da < 1.0e-3 && db < 1.0e-3 { 1.0 } else { 0.0 }
+    }
+    let sim = dot / (da * db)
+    if sim < 0.0 { 0.0 } else if sim > 1.0 { 1.0 } else { sim.to_f32() }
+}
+
+/// Compare one named component region across reference and candidate RGBA8 frames.
+pub fn compare_region(
+    ref_img: view image.Image,
+    cand_img: view image.Image,
+    spec: ComponentSpec,
+    thresholds: Thresholds,
+) -> RegionMetrics fails { image.Error } {
+    let ref_crop = crop_norm(ref_img, spec.rect)?
+    let raw_cand = crop_norm(cand_img, spec.rect)?
+    let cand_crop = if raw_cand.w == ref_crop.w && raw_cand.h == ref_crop.h {
+        move raw_cand
+    } else {
+        image.resample(raw_cand, ref_crop.w, ref_crop.h, .Lanczos)?
+    }
+
+    let ks = measure_crop(ref_crop)
+    let bs = measure_crop(cand_crop)
+    let bg_delta = ks.bg.max_delta(bs.bg)
+    let ink_delta = abs_f32(ks.p01 - bs.p01)
+    let dark_delta = abs_f32(ks.dark_pct - bs.dark_pct)
+    let esim = edge_similarity(ref_crop, cand_crop)
+
+    let diff_rep = image.diff(ref_crop, cand_crop, image.DiffOptions.within(thresholds.pixel_tolerance))?
+    let total_px = diff_rep.total_pixels()
+    let diff_pct: f32 = if total_px == 0u64 {
+        0.0
+    } else {
+        (diff_rep.mismatched.to_f32() * 100.0) / total_px.to_f32()
+    }
+
+    let sev: Severity = .Pass
+    let notes_vec: Vec<str> = []
+
+    if bg_delta >= thresholds.bg_mismatch {
+        sev = .Mismatch
+        notes_vec.push("bg dRGB=$bg_delta (${ks.bg.hex()} vs ${bs.bg.hex()})")
+    } else if bg_delta >= thresholds.bg_minor {
+        if sev == .Pass { sev = .Minor }
+        notes_vec.push("bg dRGB=$bg_delta (${ks.bg.hex()} vs ${bs.bg.hex()})")
+    }
+
+    let check_density = spec.kind == .Icons || spec.kind == .Card || spec.kind == .Chrome
+    if check_density && dark_delta > thresholds.dark_minor_pct {
+        if dark_delta > thresholds.dark_mismatch_pct {
+            sev = .Mismatch
+        } else if sev == .Pass {
+            sev = .Minor
+        }
+        notes_vec.push("dark ${fmt_f32_2(ks.dark_pct)}% vs ${fmt_f32_2(bs.dark_pct)}%")
+    }
+
+    if spec.kind != .Text && ink_delta > thresholds.ink_minor {
+        if ink_delta > thresholds.ink_mismatch {
+            sev = .Mismatch
+        } else if sev == .Pass {
+            sev = .Minor
+        }
+        notes_vec.push("ink p01 ${fmt_f32_1(ks.p01)} vs ${fmt_f32_1(bs.p01)}")
+    }
+
+    if spec.kind == .Icons && esim < thresholds.edge_minor {
+        if sev == .Pass { sev = .Minor }
+        notes_vec.push("edge=${fmt_f32_2(esim)}")
+    }
+
+    let notes = if notes_vec.is_empty() { "OK" } else { std.text.join(notes_vec, "; ") }
+
+    RegionMetrics {
+        component: spec.name.clone()
+        kind: spec.kind
+        severity: sev
+        ref_bg: ks.bg
+        cand_bg: bs.bg
+        bg_delta
+        ref_p01: ks.p01
+        cand_p01: bs.p01
+        ref_p05: ks.p05
+        cand_p05: bs.p05
+        ref_dark_pct: ks.dark_pct
+        cand_dark_pct: bs.dark_pct
+        ref_accent_pct: ks.accent_pct
+        cand_accent_pct: bs.accent_pct
+        edge_sim: esim
+        pixel_diff_pct: diff_pct
+        max_pixel_delta: diff_rep.max_delta
+        notes
+    }
+}
+
+/// Compare every named component across reference and candidate RGBA8 frames.
+pub fn compare_frames(
+    ref_img: view image.Image,
+    cand_img: view image.Image,
+    specs: [ComponentSpec],
+    thresholds: Thresholds,
+) -> Vec<RegionMetrics> fails { image.Error } {
+    let out: Vec<RegionMetrics> = []
+    for i in 0u64..specs.len() {
+        out.push(compare_region(ref_img, cand_img, specs[i], thresholds)?)
+    }
+    out
+}
+
+/// Convenience helper: decode two PNG/JPEG/WebP buffers and compare all regions.
+pub fn compare_png_bytes(
+    ref_bytes: [u8],
+    cand_bytes: [u8],
+    specs: [ComponentSpec],
+    thresholds: Thresholds,
+) -> Vec<RegionMetrics> fails { image.Error } {
+    let ref_img = image.decode(ref_bytes, image.Caps.default())?
+    let cand_img = image.decode(cand_bytes, image.Caps.default())?
+    compare_frames(ref_img, cand_img, specs, thresholds)?
+}

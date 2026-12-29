@@ -1,0 +1,332 @@
+/// Pure-Blood side-by-side PNG contact sheet renderer with embedded 5x7 ASCII pixel font.
+namespace parity
+
+/// Layout and labelling options for a generated parity contact sheet.
+pub struct SheetOptions {
+    pub title: str = "COMPONENT PARITY SHEET"
+    pub reference_label: str = "Reference"
+    pub candidate_label: str = "Candidate"
+    pub panel_w: u32 = 640u32
+    pub max_crop_h: u32 = 210u32
+    pub include_diff: bool = true
+    pub diff_gain: u8 = 4u8
+}
+
+pub fn SheetOptions.default() -> SheetOptions { SheetOptions {} }
+
+priv fn fill_rect(mut img: image.Image, x: i32, y: i32, w: i32, h: i32, c: Rgb) {
+    if w <= 0i32 || h <= 0i32 { return () }
+    let x0 = if x < 0i32 { 0u32 } else { x.to_u32() }
+    let y0 = if y < 0i32 { 0u32 } else { y.to_u32() }
+    let x1 = if x + w > img.w.to_i32() { img.w } else { (x + w).to_u32() }
+    let y1 = if y + h > img.h.to_i32() { img.h } else { (y + h).to_u32() }
+    if x0 >= x1 || y0 >= y1 { return () }
+    let stride = img.w.to_u64() * 4u64
+    for py in y0..y1 {
+        let row = py.to_u64() * stride
+        for px in x0..x1 {
+            let off = row + px.to_u64() * 4u64
+            img.pixels[off] = c.r
+            img.pixels[off + 1u64] = c.g
+            img.pixels[off + 2u64] = c.b
+            img.pixels[off + 3u64] = 255u8
+        }
+    }
+}
+
+priv fn draw_border(mut img: image.Image, x: i32, y: i32, w: i32, h: i32, c: Rgb) {
+    fill_rect(mut img, x, y, w, 1i32, c)
+    fill_rect(mut img, x, y + h - 1i32, w, 1i32, c)
+    fill_rect(mut img, x, y, 1i32, h, c)
+    fill_rect(mut img, x + w - 1i32, y, 1i32, h, c)
+}
+
+priv fn blit_image(mut dst: image.Image, src: view image.Image, dx: u32, dy: u32) {
+    let dst_stride = dst.w.to_u64() * 4u64
+    let src_stride = src.w.to_u64() * 4u64
+    for y in 0u32..src.h {
+        if dy + y >= dst.h { break }
+        let srow = y.to_u64() * src_stride
+        let drow = (dy + y).to_u64() * dst_stride
+        for x in 0u32..src.w {
+            if dx + x >= dst.w { break }
+            let soff = srow + x.to_u64() * 4u64
+            let doff = drow + (dx + x).to_u64() * 4u64
+            dst.pixels[doff] = src.pixels[soff]
+            dst.pixels[doff + 1u64] = src.pixels[soff + 1u64]
+            dst.pixels[doff + 2u64] = src.pixels[soff + 2u64]
+            dst.pixels[doff + 3u64] = 255u8
+        }
+    }
+}
+
+/// Build an amplified pixel-delta heatmap (quiet dark paper on match, hot copper/red on diff).
+priv fn make_diff_heatmap(a: view image.Image, b: view image.Image, gain: u8) -> image.Image {
+    let w = if a.w < b.w { a.w } else { b.w }
+    let h = if a.h < b.h { a.h } else { b.h }
+    let out = Vec.with_capacity<u8>(w.to_u64() * h.to_u64() * 4u64)
+    let g = if gain == 0u8 { 1u32 } else { gain.to_u32() }
+    for y in 0u32..h {
+        for x in 0u32..w {
+            let ao = (y.to_u64() * a.w.to_u64() + x.to_u64()) * 4u64
+            let bo = (y.to_u64() * b.w.to_u64() + x.to_u64()) * 4u64
+            let ar = a.pixels[ao]
+            let ag = a.pixels[ao + 1u64]
+            let ab = a.pixels[ao + 2u64]
+            let br = b.pixels[bo]
+            let bg = b.pixels[bo + 1u64]
+            let bb = b.pixels[bo + 2u64]
+            let dr = if ar >= br { ar - br } else { br - ar }
+            let dg = if ag >= bg { ag - bg } else { bg - ag }
+            let db = if ab >= bb { ab - bb } else { bb - ab }
+            let md = if dr >= dg { if dr >= db { dr } else { db } } else { if dg >= db { dg } else { db } }
+            if md <= 2u8 {
+                // Soft desaturated reference ghost so the user can see where differences land
+                let lum = ((ar.to_u32() + ag.to_u32() + ab.to_u32()) / 3u32)
+                let soft = (210u32 + lum / 6u32).to_u8()
+                out.push(soft)
+                out.push(soft)
+                out.push(soft)
+                out.push(255u8)
+            } else {
+                let amp = md.to_u32() * g
+                let clamped = if amp > 255u32 { 255u32 } else { amp }
+                let rr: u8 = 220u8
+                let gg: u8 = (200u32 - (clamped * 170u32) / 255u32).to_u8()
+                let bb_out: u8 = (140u32 - (clamped * 120u32) / 255u32).to_u8()
+                out.push(rr)
+                out.push(gg)
+                out.push(bb_out)
+                out.push(255u8)
+            }
+        }
+    }
+    image.Image { w, h, pixels: move out }
+}
+
+/// 5x7 crisp bitmap ASCII glyph (each row packed in low 5 bits, MSB = left pixel).
+priv fn glyph_rows(ch: u8) -> [u8; 7] {
+    let c = if ch >= 97u8 && ch <= 122u8 { ch - 32u8 } else { ch }
+    match c {
+        32u8 => [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]        // ' '
+        33u8 => [4u8, 4u8, 4u8, 4u8, 4u8, 0u8, 4u8]        // '!'
+        35u8 => [10u8, 31u8, 10u8, 10u8, 31u8, 10u8, 0u8]  // '#'
+        37u8 => [25u8, 26u8, 4u8, 4u8, 11u8, 19u8, 0u8]    // '%'
+        40u8 => [2u8, 4u8, 8u8, 8u8, 8u8, 4u8, 2u8]        // '('
+        41u8 => [8u8, 4u8, 2u8, 2u8, 2u8, 4u8, 8u8]        // ')'
+        43u8 => [0u8, 4u8, 4u8, 31u8, 4u8, 4u8, 0u8]       // '+'
+        44u8 => [0u8, 0u8, 0u8, 0u8, 0u8, 4u8, 8u8]        // ','
+        45u8 => [0u8, 0u8, 0u8, 31u8, 0u8, 0u8, 0u8]       // '-'
+        46u8 => [0u8, 0u8, 0u8, 0u8, 0u8, 6u8, 6u8]        // '.'
+        47u8 => [1u8, 2u8, 4u8, 4u8, 8u8, 16u8, 0u8]       // '/'
+        48u8 => [14u8, 17u8, 19u8, 21u8, 25u8, 17u8, 14u8] // '0'
+        49u8 => [4u8, 12u8, 4u8, 4u8, 4u8, 4u8, 14u8]      // '1'
+        50u8 => [14u8, 17u8, 1u8, 6u8, 8u8, 16u8, 31u8]    // '2'
+        51u8 => [14u8, 17u8, 1u8, 6u8, 1u8, 17u8, 14u8]    // '3'
+        52u8 => [2u8, 6u8, 10u8, 18u8, 31u8, 2u8, 2u8]     // '4'
+        53u8 => [31u8, 16u8, 30u8, 1u8, 1u8, 17u8, 14u8]   // '5'
+        54u8 => [6u8, 8u8, 16u8, 30u8, 17u8, 17u8, 14u8]   // '6'
+        55u8 => [31u8, 1u8, 2u8, 4u8, 8u8, 8u8, 8u8]       // '7'
+        56u8 => [14u8, 17u8, 17u8, 14u8, 17u8, 17u8, 14u8] // '8'
+        57u8 => [14u8, 17u8, 17u8, 15u8, 1u8, 2u8, 12u8]   // '9'
+        58u8 => [0u8, 6u8, 6u8, 0u8, 6u8, 6u8, 0u8]        // ':'
+        59u8 => [0u8, 6u8, 6u8, 0u8, 6u8, 4u8, 8u8]        // ';'
+        60u8 => [2u8, 4u8, 8u8, 16u8, 8u8, 4u8, 2u8]       // '<'
+        61u8 => [0u8, 0u8, 31u8, 0u8, 31u8, 0u8, 0u8]      // '='
+        62u8 => [8u8, 4u8, 2u8, 1u8, 2u8, 4u8, 8u8]        // '>'
+        63u8 => [14u8, 17u8, 1u8, 2u8, 4u8, 0u8, 4u8]      // '?'
+        65u8 => [14u8, 17u8, 17u8, 31u8, 17u8, 17u8, 17u8] // 'A'
+        66u8 => [30u8, 17u8, 17u8, 30u8, 17u8, 17u8, 30u8] // 'B'
+        67u8 => [14u8, 17u8, 16u8, 16u8, 16u8, 17u8, 14u8] // 'C'
+        68u8 => [28u8, 18u8, 17u8, 17u8, 17u8, 18u8, 28u8] // 'D'
+        69u8 => [31u8, 16u8, 16u8, 30u8, 16u8, 16u8, 31u8] // 'E'
+        70u8 => [31u8, 16u8, 16u8, 30u8, 16u8, 16u8, 16u8] // 'F'
+        71u8 => [14u8, 17u8, 16u8, 23u8, 17u8, 17u8, 14u8] // 'G'
+        72u8 => [17u8, 17u8, 17u8, 31u8, 17u8, 17u8, 17u8] // 'H'
+        73u8 => [14u8, 4u8, 4u8, 4u8, 4u8, 4u8, 14u8]      // 'I'
+        74u8 => [7u8, 2u8, 2u8, 2u8, 18u8, 18u8, 12u8]     // 'J'
+        75u8 => [17u8, 18u8, 20u8, 24u8, 20u8, 18u8, 17u8] // 'K'
+        76u8 => [16u8, 16u8, 16u8, 16u8, 16u8, 16u8, 31u8] // 'L'
+        77u8 => [17u8, 27u8, 21u8, 21u8, 17u8, 17u8, 17u8] // 'M'
+        78u8 => [17u8, 25u8, 21u8, 19u8, 17u8, 17u8, 17u8] // 'N'
+        79u8 => [14u8, 17u8, 17u8, 17u8, 17u8, 17u8, 14u8] // 'O'
+        80u8 => [30u8, 17u8, 17u8, 30u8, 16u8, 16u8, 16u8] // 'P'
+        81u8 => [14u8, 17u8, 17u8, 17u8, 21u8, 18u8, 13u8] // 'Q'
+        82u8 => [30u8, 17u8, 17u8, 30u8, 20u8, 18u8, 17u8] // 'R'
+        83u8 => [14u8, 17u8, 16u8, 14u8, 1u8, 17u8, 14u8]  // 'S'
+        84u8 => [31u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8]       // 'T'
+        85u8 => [17u8, 17u8, 17u8, 17u8, 17u8, 17u8, 14u8] // 'U'
+        86u8 => [17u8, 17u8, 17u8, 17u8, 17u8, 10u8, 4u8]  // 'V'
+        87u8 => [17u8, 17u8, 17u8, 21u8, 21u8, 27u8, 17u8] // 'W'
+        88u8 => [17u8, 17u8, 10u8, 4u8, 10u8, 17u8, 17u8]  // 'X'
+        89u8 => [17u8, 17u8, 10u8, 4u8, 4u8, 4u8, 4u8]     // 'Y'
+        90u8 => [31u8, 1u8, 2u8, 4u8, 8u8, 16u8, 31u8]     // 'Z'
+        91u8 => [14u8, 8u8, 8u8, 8u8, 8u8, 8u8, 14u8]      // '['
+        93u8 => [14u8, 2u8, 2u8, 2u8, 2u8, 2u8, 14u8]      // ']'
+        95u8 => [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 31u8]       // '_'
+        124u8 => [4u8, 4u8, 4u8, 4u8, 4u8, 4u8, 4u8]       // '|'
+        _ => [14u8, 17u8, 1u8, 2u8, 4u8, 0u8, 4u8]         // '?'
+    }
+}
+
+priv fn draw_text_scaled(mut img: image.Image, x0: i32, y0: i32, text: str, c: Rgb, scale: i32) {
+    let cur_x = x0
+    let step = 6i32 * scale
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if b >= 128u8 {
+            // Skip UTF-8 continuation bytes so non-ASCII prints at most one '?'
+            if (b & 0xC0u8) == 0x80u8 { continue }
+        }
+        let rows = glyph_rows(b)
+        for ry in 0i32..7i32 {
+            let bits = rows[ry.to_u64()]
+            for rx in 0i32..5i32 {
+                let mask = (16u8 >> rx.to_u8())
+                if (bits & mask) != 0u8 {
+                    fill_rect(mut img, cur_x + rx * scale, y0 + ry * scale, scale, scale, c)
+                }
+            }
+        }
+        cur_x += step
+        if cur_x + step >= img.w.to_i32() { break }
+    }
+}
+
+priv fn badge_color(sev: Severity) -> Rgb {
+    match sev {
+        .Pass => Rgb.new(70u8, 82u8, 39u8)
+        .Info => Rgb.new(59u8, 98u8, 133u8)
+        .Minor => Rgb.new(180u8, 110u8, 30u8)
+        .Warn => Rgb.new(198u8, 113u8, 57u8)
+        .Mismatch => Rgb.new(143u8, 51u8, 34u8)
+    }
+}
+
+priv struct ScaledRow {
+    metrics: RegionMetrics
+    ref_img: image.Image
+    cand_img: image.Image
+    diff_img: Option<image.Image>
+    nw: u32
+    nh: u32
+}
+
+/// Render a visual side-by-side contact sheet RGBA8 image for all audited regions.
+pub fn render_contact_sheet(
+    ref_img: view image.Image,
+    cand_img: view image.Image,
+    specs: [ComponentSpec],
+    metrics: [RegionMetrics],
+    opts: SheetOptions,
+) -> image.Image fails { image.Error } {
+    let n = if specs.len() < metrics.len() { specs.len() } else { metrics.len() }
+    let pad: u32 = 16u32
+    let banner_h: u32 = 46u32
+    let hdr_h: u32 = 34u32
+    let cols: u32 = if opts.include_diff { 3u32 } else { 2u32 }
+    let sheet_w = opts.panel_w * cols + pad * (cols + 1u32)
+
+    let rows: Vec<ScaledRow> = []
+    let total_h = banner_h + pad
+    for i in 0u64..n {
+        let rc = crop_norm(ref_img, specs[i].rect)?
+        let raw_cc = crop_norm(cand_img, specs[i].rect)?
+        let cc = if raw_cc.w == rc.w && raw_cc.h == rc.h {
+            move raw_cc
+        } else {
+            image.resample(raw_cc, rc.w, rc.h, .Lanczos)?
+        }
+        let sx = opts.panel_w.to_f32() / (if rc.w == 0u32 { 1.0 } else { rc.w.to_f32() })
+        let sy = opts.max_crop_h.to_f32() / (if rc.h == 0u32 { 1.0 } else { rc.h.to_f32() })
+        let sc = if sx < sy { sx } else { sy }
+        let nw = (rc.w.to_f32() * sc).to_u32()
+        let nh = (rc.h.to_f32() * sc).to_u32()
+        let nw_c = if nw < 32u32 { 32u32 } else if nw > opts.panel_w { opts.panel_w } else { nw }
+        let nh_c = if nh < 28u32 { 28u32 } else if nh > opts.max_crop_h { opts.max_crop_h } else { nh }
+
+        let rs = image.resample(rc, nw_c, nh_c, .Lanczos)?
+        let cs = image.resample(cc, nw_c, nh_c, .Lanczos)?
+        let ds: Option<image.Image> = if opts.include_diff {
+            .Some(make_diff_heatmap(rs, cs, opts.diff_gain))
+        } else {
+            .None
+        }
+        total_h += hdr_h + nh_c + pad
+        rows.push(ScaledRow {
+            metrics: metrics[i].clone()
+            ref_img: move rs
+            cand_img: move cs
+            diff_img: move ds
+            nw: nw_c
+            nh: nh_c
+        })
+    }
+
+    let nbytes = sheet_w.to_u64() * total_h.to_u64() * 4u64
+    let pixels = Vec.with_capacity<u8>(nbytes)
+    for _ in 0u64..(sheet_w.to_u64() * total_h.to_u64()) {
+        pixels.push(242u8)
+        pixels.push(240u8)
+        pixels.push(235u8)
+        pixels.push(255u8)
+    }
+    let sheet = image.Image { w: sheet_w, h: total_h, pixels: move pixels }
+
+    // Top dark banner
+    fill_rect(mut sheet, 0i32, 0i32, sheet_w.to_i32(), banner_h.to_i32(), Rgb.new(32u8, 30u8, 29u8))
+    let banner_txt = if opts.include_diff {
+        "${opts.title} | LEFT: ${opts.reference_label} | MID: ${opts.candidate_label} | RIGHT: DIFF HEATMAP"
+    } else {
+        "${opts.title} | LEFT: ${opts.reference_label} | RIGHT: ${opts.candidate_label}"
+    }
+    draw_text_scaled(mut sheet, pad.to_i32(), 16i32, banner_txt, Rgb.new(249u8, 248u8, 246u8), 2i32)
+
+    let y = banner_h + pad
+    let border_col = Rgb.new(195u8, 190u8, 182u8)
+    let row_hdr_bg = Rgb.new(232u8, 229u8, 223u8)
+    let ink_col = Rgb.new(32u8, 30u8, 29u8)
+    let white = Rgb.new(255u8, 255u8, 255u8)
+
+    for i in 0u64..rows.len() {
+        let row = rows[i]
+        let m = row.metrics
+        fill_rect(mut sheet, pad.to_i32(), y.to_i32(), (sheet_w - pad * 2u32).to_i32(), (hdr_h - 4u32).to_i32(), row_hdr_bg)
+        fill_rect(mut sheet, pad.to_i32(), y.to_i32(), 112i32, (hdr_h - 4u32).to_i32(), badge_color(m.severity))
+        draw_text_scaled(mut sheet, pad.to_i32() + 10i32, y.to_i32() + 8i32, m.severity.label(), white, 2i32)
+
+        let summary = "${m.component} | BG ${m.ref_bg.hex()} VS ${m.cand_bg.hex()} (D=${m.bg_delta}) | P01 ${fmt_f32_1(m.ref_p01)} VS ${fmt_f32_1(m.cand_p01)} | EDGE=${fmt_f32_2(m.edge_sim)} | DIFF=${fmt_f32_1(m.pixel_diff_pct)}%"
+        draw_text_scaled(mut sheet, pad.to_i32() + 124i32, y.to_i32() + 8i32, summary, ink_col, 2i32)
+
+        let cy = y + hdr_h
+        let x_ref = pad
+        let x_cand = pad * 2u32 + opts.panel_w
+        draw_border(mut sheet, x_ref.to_i32() - 1i32, cy.to_i32() - 1i32, row.nw.to_i32() + 2i32, row.nh.to_i32() + 2i32, border_col)
+        blit_image(mut sheet, row.ref_img, x_ref, cy)
+
+        draw_border(mut sheet, x_cand.to_i32() - 1i32, cy.to_i32() - 1i32, row.nw.to_i32() + 2i32, row.nh.to_i32() + 2i32, border_col)
+        blit_image(mut sheet, row.cand_img, x_cand, cy)
+
+        if row.diff_img is .Some(di) {
+            let x_diff = pad * 3u32 + opts.panel_w * 2u32
+            draw_border(mut sheet, x_diff.to_i32() - 1i32, cy.to_i32() - 1i32, row.nw.to_i32() + 2i32, row.nh.to_i32() + 2i32, border_col)
+            blit_image(mut sheet, di, x_diff, cy)
+        }
+
+        y = cy + row.nh + pad
+    }
+
+    sheet
+}
+
+/// Render and PNG-encode the visual contact sheet.
+pub fn render_contact_sheet_png(
+    ref_img: view image.Image,
+    cand_img: view image.Image,
+    specs: [ComponentSpec],
+    metrics: [RegionMetrics],
+    opts: SheetOptions,
+) -> Vec<u8> fails { image.Error } {
+    let sheet = render_contact_sheet(ref_img, cand_img, specs, metrics, opts)?
+    image.png_encode(sheet)?
+}

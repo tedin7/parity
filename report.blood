@@ -1,0 +1,102 @@
+/// Ranked Markdown and JSON report formatting for `parity.AuditReport`.
+namespace parity
+
+/// Count `(pass, minor_or_warn, mismatch)` across both static tokens and pixel regions.
+pub fn summary_counts(report: AuditReport) -> (u64, u64, u64) {
+    let pass = 0u64
+    let minor = 0u64
+    let mismatch = 0u64
+    for i in 0u64..report.tokens.len() {
+        match report.tokens[i].severity {
+            .Pass => pass += 1u64
+            .Info => pass += 1u64
+            .Minor => minor += 1u64
+            .Warn => minor += 1u64
+            .Mismatch => mismatch += 1u64
+        }
+    }
+    for i in 0u64..report.regions.len() {
+        match report.regions[i].severity {
+            .Pass => pass += 1u64
+            .Info => pass += 1u64
+            .Minor => minor += 1u64
+            .Warn => minor += 1u64
+            .Mismatch => mismatch += 1u64
+        }
+    }
+    (pass, minor, mismatch)
+}
+
+/// True if any static finding or visual region has `Severity.Mismatch`.
+pub fn has_mismatches(report: AuditReport) -> bool {
+    let (_, _, mm) = summary_counts(report)
+    mm > 0u64
+}
+
+/// Render a worst-first GitHub-Flavored Markdown parity report.
+pub fn format_markdown(report: AuditReport) -> str {
+    let out = "# ${report.title}\n\n"
+    let (pass_c, minor_c, mm_c) = summary_counts(report)
+    out.push("- Reference: `${report.reference_label}`\n")
+    out.push("- Candidate: `${report.candidate_label}`\n")
+    out.push("- Summary: **${mm_c} MISMATCH**, **${minor_c} MINOR/WARN**, **${pass_c} PASS/INFO**\n\n")
+
+    if !report.tokens.is_empty() {
+        out.push("## 1. Static Token & Contract Audit\n\n")
+        out.push("| Severity | Component | ${report.reference_label} | ${report.candidate_label} | Detail |\n")
+        out.push("|---|---|---|---|---|\n")
+        let sorted_t = report.tokens.clone()
+        sorted_t.sort_by { a, b =>
+            let ra = a.severity.rank()
+            let rb = b.severity.rank()
+            if ra < rb { .Less } else if ra > rb { .Greater } else { .Equal }
+        }
+        for i in 0u64..sorted_t.len() {
+            let f = sorted_t[i]
+            out.push("| **${f.severity.label()}** | `${f.component}` | ${f.reference} | ${f.candidate} | ${f.detail} |\n")
+        }
+        out.push("\n")
+    }
+
+    if !report.regions.is_empty() {
+        out.push("## 2. Pixel-by-Pixel Component Comparison (${report.regions.len()} Regions)\n\n")
+        out.push("| Severity | Component | BG (Ref vs Cand) | dRGB | Dark% (Ref vs Cand) | Ink p01 | EdgeSim | Diff% | Notes |\n")
+        out.push("|---|---|---|---:|---|---|---:|---:|---|\n")
+        let sorted_r = report.regions.clone()
+        sorted_r.sort_by { a, b =>
+            let ra = a.severity.rank()
+            let rb = b.severity.rank()
+            if ra < rb {
+                .Less
+            } else if ra > rb {
+                .Greater
+            } else if a.bg_delta > b.bg_delta {
+                .Less
+            } else if a.bg_delta < b.bg_delta {
+                .Greater
+            } else if a.edge_sim < b.edge_sim {
+                .Less
+            } else if a.edge_sim > b.edge_sim {
+                .Greater
+            } else {
+                .Equal
+            }
+        }
+        for i in 0u64..sorted_r.len() {
+            let r = sorted_r[i]
+            out.push("| **${r.severity.label()}** | `${r.component}` | `${r.ref_bg.hex()}` vs `${r.cand_bg.hex()}` | ${r.bg_delta} | ${fmt_f32_2(r.ref_dark_pct)}% vs ${fmt_f32_2(r.cand_dark_pct)}% | ${fmt_f32_1(r.ref_p01)} vs ${fmt_f32_1(r.cand_p01)} | ${fmt_f32_3(r.edge_sim)} | ${fmt_f32_1(r.pixel_diff_pct)}% | ${r.notes} |\n")
+        }
+    }
+
+    out
+}
+
+/// Encode an `AuditReport` as pretty JSON.
+pub fn format_json(report: AuditReport) -> str {
+    let raw = std.json.encode(report)
+    try {
+        std.json.format_pretty(raw)?
+    } catch {
+        std.json.Bad { .. } => raw
+    }
+}

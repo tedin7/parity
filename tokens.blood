@@ -1,0 +1,133 @@
+/// Static design-token comparison utilities (palettes, hex parsing, numeric metrics).
+namespace parity
+
+priv fn parse_hex_digit(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { return .Some(b - 48u8) }
+    if b >= 65u8 && b <= 70u8 { return .Some(b - 65u8 + 10u8) }
+    if b >= 97u8 && b <= 102u8 { return .Some(b - 97u8 + 10u8) }
+    .None
+}
+
+priv fn parse_hex_byte(s: str, off: u64) -> Option<u8> {
+    if off + 2u64 > s.len() { return .None }
+    let hi = parse_hex_digit(s.byte(off))?
+    let lo = parse_hex_digit(s.byte(off + 1u64))?
+    .Some((hi << 4) | lo)
+}
+
+/// Parse `#RRGGBB`, `#AARRGGBB`, `0xRRGGBB`, `0xAARRGGBB`, or bare 6/8 hex digits into `Rgb`.
+pub fn parse_hex_rgb(raw: str) -> Option<Rgb> {
+    let s = raw.trim()
+    let start: u64 = if s.starts_with("#") {
+        1u64
+    } else if s.starts_with("0x") || s.starts_with("0X") {
+        2u64
+    } else {
+        0u64
+    }
+    let rem = s.len() - start
+    let rgb_off: u64 = if rem == 6u64 {
+        start
+    } else if rem == 8u64 {
+        // AARRGGBB -> skip alpha byte
+        start + 2u64
+    } else {
+        return .None
+    }
+    let r = parse_hex_byte(s, rgb_off)?
+    let g = parse_hex_byte(s, rgb_off + 2u64)?
+    let b = parse_hex_byte(s, rgb_off + 4u64)?
+    .Some(Rgb { r, g, b })
+}
+
+/// Pair of named RGB tokens from reference and candidate themes.
+pub struct PalettePair {
+    pub name: str
+    pub reference: Rgb
+    pub candidate: Rgb
+}
+
+/// Compare reference vs candidate RGB palette tokens and return findings exceeding `minor_delta`.
+pub fn compare_palette(
+    pairs: [PalettePair],
+    minor_delta: u8,
+    mismatch_delta: u8,
+) -> Vec<TokenFinding> {
+    let out: Vec<TokenFinding> = []
+    for i in 0u64..pairs.len() {
+        let p = pairs[i]
+        let delta = p.reference.max_delta(p.candidate)
+        if delta > minor_delta {
+            let sev: Severity = if delta >= mismatch_delta { .Mismatch } else { .Minor }
+            out.push(TokenFinding {
+                component: "Palette.${p.name}"
+                severity: sev
+                reference: p.reference.hex()
+                candidate: p.candidate.hex()
+                detail: "RGB max channel delta = $delta"
+            })
+        }
+    }
+    out
+}
+
+/// Format a floating-point value rounded to one decimal place (e.g. `14.0`).
+pub fn fmt_f32_1(v: f32) -> str {
+    let neg = v < 0.0
+    let av = if neg { -v } else { v }
+    let tenths = (av * 10.0 + 0.5).to_u64()
+    let whole = tenths / 10u64
+    let frac = tenths % 10u64
+    if neg { "-$whole.$frac" } else { "$whole.$frac" }
+}
+
+/// Format a floating-point value rounded to two decimal places (e.g. `0.82`).
+pub fn fmt_f32_2(v: f32) -> str {
+    let neg = v < 0.0
+    let av = if neg { -v } else { v }
+    let hundredths = (av * 100.0 + 0.5).to_u64()
+    let whole = hundredths / 100u64
+    let frac = hundredths % 100u64
+    let frac_s = if frac < 10u64 { "0$frac" } else { "$frac" }
+    if neg { "-$whole.$frac_s" } else { "$whole.$frac_s" }
+}
+
+/// Format a floating-point value rounded to three decimal places (e.g. `0.821`).
+pub fn fmt_f32_3(v: f32) -> str {
+    let neg = v < 0.0
+    let av = if neg { -v } else { v }
+    let thousandths = (av * 1000.0 + 0.5).to_u64()
+    let whole = thousandths / 1000u64
+    let frac = thousandths % 1000u64
+    let frac_s = if frac < 10u64 {
+        "00$frac"
+    } else if frac < 100u64 {
+        "0$frac"
+    } else {
+        "$frac"
+    }
+    if neg { "-$whole.$frac_s" } else { "$whole.$frac_s" }
+}
+
+/// Compare two numeric design tokens (`dp`, `sp`, corner radius, padding) with tolerance.
+pub fn compare_metric(
+    component: str,
+    ref_val: f32,
+    cand_val: f32,
+    unit: str,
+    minor_tol: f32,
+    mismatch_tol: f32,
+) -> Option<TokenFinding> {
+    let d = if ref_val >= cand_val { ref_val - cand_val } else { cand_val - ref_val }
+    if d <= minor_tol {
+        return .None
+    }
+    let sev: Severity = if d >= mismatch_tol { .Mismatch } else { .Minor }
+    .Some(TokenFinding {
+        component: component.clone()
+        severity: sev
+        reference: "${fmt_f32_1(ref_val)}$unit"
+        candidate: "${fmt_f32_1(cand_val)}$unit"
+        detail: "Metric delta = ${fmt_f32_1(d)}$unit"
+    })
+}
