@@ -109,3 +109,25 @@ test "contact sheet png roundtrips and reports markdown json" {
     let js = format_json(report)
     assert js.contains("\"Test Parity\"")
 }
+
+test "detects exact pixel shift and fails misaligned object" {
+    let bg = Rgb.new(249u8, 248u8, 246u8)
+    let ink = Rgb.new(32u8, 30u8, 29u8)
+    let a = solid_image(160u32, 100u32, bg)
+    paint_box(mut a, 30u32, 40u32, 24u32, 24u32, ink)
+    let b = solid_image(160u32, 100u32, bg)
+    // Shift identical icon +14px right and -12px up
+    paint_box(mut b, 44u32, 28u32, 24u32, 24u32, ink)
+
+    let specs: [ComponentSpec; 1] = [
+        ComponentSpec { name: "ShiftedIcon", rect: NormRect.full(), kind: .Icons }
+    ]
+    let res = compare_frames(a, b, specs, Thresholds.default())?
+    assert res[0].severity == .Mismatch
+    assert res[0].shift_x >= 12i32 && res[0].shift_x <= 16i32
+    assert res[0].shift_y <= -10i32 && res[0].shift_y >= -14i32
+    assert res[0].mean_iou < 0.35
+    assert res[0].max_abs_dx >= 12i32
+    assert res[0].max_abs_dy >= 10i32
+}
+

@@ -59,9 +59,9 @@ pub fn format_markdown(report: AuditReport) -> str {
     }
 
     if !report.regions.is_empty() {
-        out.push("## 2. Pixel-by-Pixel Component Comparison (${report.regions.len()} Regions)\n\n")
-        out.push("| Severity | Component | BG (Ref vs Cand) | dRGB | Dark% (Ref vs Cand) | Ink p01 | EdgeSim | Diff% | Notes |\n")
-        out.push("|---|---|---|---:|---|---|---:|---:|---|\n")
+        out.push("## 2. Pixel-by-Pixel & Geometric Alignment Comparison (${report.regions.len()} Regions)\n\n")
+        out.push("| Severity | Component | Shift (x,y) | IoU | BoxMax (dx,dy,dw,dh) | BG dRGB | Ink p01 | EdgeSim | Notes |\n")
+        out.push("|---|---|---|---:|---|---:|---|---:|---|\n")
         let sorted_r = report.regions.clone()
         sorted_r.sort_by { a, b =>
             let ra = a.severity.rank()
@@ -70,13 +70,13 @@ pub fn format_markdown(report: AuditReport) -> str {
                 .Less
             } else if ra > rb {
                 .Greater
+            } else if a.mean_iou < b.mean_iou {
+                .Less
+            } else if a.mean_iou > b.mean_iou {
+                .Greater
             } else if a.bg_delta > b.bg_delta {
                 .Less
             } else if a.bg_delta < b.bg_delta {
-                .Greater
-            } else if a.edge_sim < b.edge_sim {
-                .Less
-            } else if a.edge_sim > b.edge_sim {
                 .Greater
             } else {
                 .Equal
@@ -84,7 +84,7 @@ pub fn format_markdown(report: AuditReport) -> str {
         }
         for i in 0u64..sorted_r.len() {
             let r = sorted_r[i]
-            out.push("| **${r.severity.label()}** | `${r.component}` | `${r.ref_bg.hex()}` vs `${r.cand_bg.hex()}` | ${r.bg_delta} | ${fmt_f32_2(r.ref_dark_pct)}% vs ${fmt_f32_2(r.cand_dark_pct)}% | ${fmt_f32_1(r.ref_p01)} vs ${fmt_f32_1(r.cand_p01)} | ${fmt_f32_3(r.edge_sim)} | ${fmt_f32_1(r.pixel_diff_pct)}% | ${r.notes} |\n")
+            out.push("| **${r.severity.label()}** | `${r.component}` | (${r.shift_x},${r.shift_y})px | ${fmt_f32_2(r.mean_iou)} | (${r.max_abs_dx},${r.max_abs_dy},${r.max_abs_dw},${r.max_abs_dh})px | ${r.bg_delta} | ${fmt_f32_1(r.ref_p01)} vs ${fmt_f32_1(r.cand_p01)} | ${fmt_f32_3(r.edge_sim)} | ${r.notes} |\n")
         }
     }
 

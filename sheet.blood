@@ -248,7 +248,21 @@ pub fn render_contact_sheet(
         let rs = image.resample(rc, nw_c, nh_c, .Lanczos)?
         let cs = image.resample(cc, nw_c, nh_c, .Lanczos)?
         let ds: Option<image.Image> = if opts.include_diff {
-            .Some(make_diff_heatmap(rs, cs, opts.diff_gain))
+            let hm = make_diff_heatmap(rs, cs, opts.diff_gain)
+            // Draw GREEN ref object boxes and RED candidate object boxes directly on the diff panel.
+            let ref_boxes = detect_objects(rs, metrics[i].ref_bg, 16u8, 2u32)
+            let cand_boxes = detect_objects(cs, metrics[i].cand_bg, 16u8, 2u32)
+            let green_col = Rgb.new(24u8, 148u8, 68u8)
+            let red_col = Rgb.new(210u8, 32u8, 32u8)
+            for bi in 0u64..ref_boxes.len() {
+                let b = ref_boxes[bi]
+                draw_border(mut hm, b.x.to_i32(), b.y.to_i32(), b.w.to_i32(), b.h.to_i32(), green_col)
+            }
+            for bi in 0u64..cand_boxes.len() {
+                let b = cand_boxes[bi]
+                draw_border(mut hm, b.x.to_i32(), b.y.to_i32(), b.w.to_i32(), b.h.to_i32(), red_col)
+            }
+            .Some(move hm)
         } else {
             .None
         }
@@ -295,7 +309,7 @@ pub fn render_contact_sheet(
         fill_rect(mut sheet, pad.to_i32(), y.to_i32(), 112i32, (hdr_h - 4u32).to_i32(), badge_color(m.severity))
         draw_text_scaled(mut sheet, pad.to_i32() + 10i32, y.to_i32() + 8i32, m.severity.label(), white, 2i32)
 
-        let summary = "${m.component} | BG ${m.ref_bg.hex()} VS ${m.cand_bg.hex()} (D=${m.bg_delta}) | P01 ${fmt_f32_1(m.ref_p01)} VS ${fmt_f32_1(m.cand_p01)} | EDGE=${fmt_f32_2(m.edge_sim)} | DIFF=${fmt_f32_1(m.pixel_diff_pct)}%"
+        let summary = "${m.component} | SHIFT=(${m.shift_x},${m.shift_y})PX | IOU=${fmt_f32_2(m.mean_iou)} | BOX=(${m.max_abs_dx},${m.max_abs_dy},${m.max_abs_dw},${m.max_abs_dh}) | BG D=${m.bg_delta} | EDGE=${fmt_f32_2(m.edge_sim)}"
         draw_text_scaled(mut sheet, pad.to_i32() + 124i32, y.to_i32() + 8i32, summary, ink_col, 2i32)
 
         let cy = y + hdr_h

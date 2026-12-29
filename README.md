@@ -14,6 +14,7 @@ Zero `unsafe`, zero FFI, `caps: []` — depends only on Blood's official `image`
   - 1st and 5th percentile ink luminance (`p01`, `p05`) to detect thin/washed-out text or gamma bugs
   - Dark-pixel density (`lum < 160`) and warm-accent ratio
   - 3×3 Sobel gradient cosine similarity (`edge_sim`)
+  - 2D foreground cross-correlation shift detection (`shift_x`, `shift_y` in px) and connected-component object bounding-box matching (`mean_iou`, `max_abs_dx`, `max_abs_dy`, `max_abs_dw`, `max_abs_dh`, `unmatched_objects`) so layout shifts never falsely pass
   - Exact SIMD pixel diff via `image.diff` (`pixel_diff_pct`, `max_pixel_delta`)
 - **Side-by-side PNG contact sheets (`parity.render_contact_sheet_png`)**: renders a self-contained PNG comparing every component row with color-coded `PASS` / `MINOR` / `MISMATCH` badges, Lanczos-resampled left/right crops, an amplified pixel-difference heatmap column, and an embedded 5×7 bitmap ASCII font (no system fonts required).
 - **Ranked reports (`parity.format_markdown`, `parity.format_json`)**: emits worst-first Markdown tables and machine-readable JSON.
@@ -21,7 +22,7 @@ Zero `unsafe`, zero FFI, `caps: []` — depends only on Blood's official `image`
 ## Install
 
 ```sh
-blood pkg add github:tedin7/parity@v0.1.0
+blood pkg add github:tedin7/parity@v0.2.0
 ```
 
 ## Quick example

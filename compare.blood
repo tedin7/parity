@@ -202,6 +202,14 @@ pub fn compare_region(
         (diff_rep.mismatched.to_f32() * 100.0) / total_px.to_f32()
     }
 
+    let align = analyze_alignment(ref_crop, cand_crop, ks.bg, bs.bg)
+    let abs_sx = if align.shift_x < 0i32 { -align.shift_x } else { align.shift_x }
+    let abs_sy = if align.shift_y < 0i32 { -align.shift_y } else { align.shift_y }
+    let max_shift = if abs_sx >= abs_sy { abs_sx } else { abs_sy }
+    let max_box_shift = if align.max_abs_dx >= align.max_abs_dy { align.max_abs_dx } else { align.max_abs_dy }
+    let max_box_size = if align.max_abs_dw >= align.max_abs_dh { align.max_abs_dw } else { align.max_abs_dh }
+    let unmatched = align.unmatched_ref + align.unmatched_cand
+
     let sev: Severity = .Pass
     let notes_vec: Vec<str> = []
 
@@ -213,28 +221,59 @@ pub fn compare_region(
         notes_vec.push("bg dRGB=$bg_delta (${ks.bg.hex()} vs ${bs.bg.hex()})")
     }
 
-    let check_density = spec.kind == .Icons || spec.kind == .Card || spec.kind == .Chrome
-    if check_density && dark_delta > thresholds.dark_minor_pct {
-        if dark_delta > thresholds.dark_mismatch_pct {
+    let check_geometry = spec.kind != .Text
+    if check_geometry {
+        if max_shift >= thresholds.shift_mismatch_px {
             sev = .Mismatch
-        } else if sev == .Pass {
-            sev = .Minor
+            notes_vec.push("SHIFT=(${align.shift_x},${align.shift_y})px")
+        } else if max_shift >= thresholds.shift_minor_px {
+            if sev == .Pass { sev = .Minor }
+            notes_vec.push("shift=(${align.shift_x},${align.shift_y})px")
         }
-        notes_vec.push("dark ${fmt_f32_2(ks.dark_pct)}% vs ${fmt_f32_2(bs.dark_pct)}%")
+
+        if align.mean_iou < thresholds.iou_mismatch {
+            sev = .Mismatch
+            notes_vec.push("IoU=${fmt_f32_2(align.mean_iou)}")
+        } else if align.mean_iou < thresholds.iou_minor {
+            if sev == .Pass { sev = .Minor }
+            notes_vec.push("IoU=${fmt_f32_2(align.mean_iou)}")
+        }
+
+        if max_box_shift >= thresholds.box_shift_mismatch_px || max_box_size >= thresholds.box_size_mismatch_px {
+            sev = .Mismatch
+            notes_vec.push("boxMax=(dx:${align.max_abs_dx},dy:${align.max_abs_dy},dw:${align.max_abs_dw},dh:${align.max_abs_dh})px")
+        } else if max_box_shift >= thresholds.box_shift_minor_px {
+            if sev == .Pass { sev = .Minor }
+            notes_vec.push("box=(dx:${align.max_abs_dx},dy:${align.max_abs_dy})px")
+        }
+
+        if abs_f32(ks.dark_pct - bs.dark_pct) > thresholds.dark_minor_pct {
+            if dark_delta > thresholds.dark_mismatch_pct {
+                sev = .Mismatch
+            } else if sev == .Pass {
+                sev = .Minor
+            }
+            notes_vec.push("dark ${fmt_f32_2(ks.dark_pct)}% vs ${fmt_f32_2(bs.dark_pct)}%")
+        }
+
+        if ink_delta > thresholds.ink_minor {
+            if ink_delta > thresholds.ink_mismatch {
+                sev = .Mismatch
+            } else if sev == .Pass {
+                sev = .Minor
+            }
+            notes_vec.push("ink p01 ${fmt_f32_1(ks.p01)} vs ${fmt_f32_1(bs.p01)}")
+        }
     }
 
-    if spec.kind != .Text && ink_delta > thresholds.ink_minor {
-        if ink_delta > thresholds.ink_mismatch {
+    if spec.kind == .Icons {
+        if esim < thresholds.edge_mismatch {
             sev = .Mismatch
-        } else if sev == .Pass {
-            sev = .Minor
+            notes_vec.push("edge=${fmt_f32_2(esim)}")
+        } else if esim < thresholds.edge_minor {
+            if sev == .Pass { sev = .Minor }
+            notes_vec.push("edge=${fmt_f32_2(esim)}")
         }
-        notes_vec.push("ink p01 ${fmt_f32_1(ks.p01)} vs ${fmt_f32_1(bs.p01)}")
-    }
-
-    if spec.kind == .Icons && esim < thresholds.edge_minor {
-        if sev == .Pass { sev = .Minor }
-        notes_vec.push("edge=${fmt_f32_2(esim)}")
     }
 
     let notes = if notes_vec.is_empty() { "OK" } else { std.text.join(notes_vec, "; ") }
@@ -257,6 +296,16 @@ pub fn compare_region(
         edge_sim: esim
         pixel_diff_pct: diff_pct
         max_pixel_delta: diff_rep.max_delta
+        shift_x: align.shift_x
+        shift_y: align.shift_y
+        mean_iou: align.mean_iou
+        max_abs_dx: align.max_abs_dx
+        max_abs_dy: align.max_abs_dy
+        max_abs_dw: align.max_abs_dw
+        max_abs_dh: align.max_abs_dh
+        ref_obj_count: align.ref_objects.len()
+        cand_obj_count: align.cand_objects.len()
+        unmatched_objects: unmatched
         notes
     }
 }

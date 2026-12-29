@@ -120,16 +120,24 @@ pub struct ComponentSpec {
     pub kind: RegionKind
 }
 
-/// Configurable thresholds for region severity classification.
+/// Configurable thresholds for strict region severity classification (color, ink, and geometry).
 @derive(Copy, Show, std.Json)
 pub struct Thresholds {
     pub bg_minor: u8 = 3u8
     pub bg_mismatch: u8 = 6u8
     pub dark_minor_pct: f32 = 1.8
     pub dark_mismatch_pct: f32 = 3.5
-    pub ink_minor: f32 = 25.0
-    pub ink_mismatch: f32 = 45.0
-    pub edge_minor: f32 = 0.35
+    pub ink_minor: f32 = 20.0
+    pub ink_mismatch: f32 = 40.0
+    pub edge_minor: f32 = 0.55
+    pub edge_mismatch: f32 = 0.30
+    pub shift_minor_px: i32 = 3i32
+    pub shift_mismatch_px: i32 = 7i32
+    pub iou_minor: f32 = 0.78
+    pub iou_mismatch: f32 = 0.55
+    pub box_shift_minor_px: i32 = 5i32
+    pub box_shift_mismatch_px: i32 = 12i32
+    pub box_size_mismatch_px: i32 = 16i32
     pub pixel_tolerance: u8 = 2u8
 }
 
@@ -145,7 +153,7 @@ pub struct TokenFinding {
     pub detail: str
 }
 
-/// Measured pixel-forensic metrics for one UI region.
+/// Measured pixel-forensic and geometric object-alignment metrics for one UI region.
 @derive(std.Json)
 pub struct RegionMetrics {
     pub component: str
@@ -165,6 +173,16 @@ pub struct RegionMetrics {
     pub edge_sim: f32
     pub pixel_diff_pct: f32
     pub max_pixel_delta: u8
+    pub shift_x: i32 = 0i32
+    pub shift_y: i32 = 0i32
+    pub mean_iou: f32 = 1.0
+    pub max_abs_dx: i32 = 0i32
+    pub max_abs_dy: i32 = 0i32
+    pub max_abs_dw: i32 = 0i32
+    pub max_abs_dh: i32 = 0i32
+    pub ref_obj_count: u64 = 0u64
+    pub cand_obj_count: u64 = 0u64
+    pub unmatched_objects: u64 = 0u64
     pub notes: str
 }
 

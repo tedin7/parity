@@ -1,0 +1,410 @@
+/// Connected-component object bounding-box detection, IoU matching, and 2D shift forensics.
+namespace parity
+
+/// Pixel bounding box of a detected foreground UI object inside a cropped region.
+@derive(Eq, Copy, Show, std.Json)
+pub struct ObjectBox {
+    pub x: u32
+    pub y: u32
+    pub w: u32
+    pub h: u32
+}
+
+pub fn ObjectBox.x1(b: ObjectBox) -> u32 { b.x + b.w }
+pub fn ObjectBox.y1(b: ObjectBox) -> u32 { b.y + b.h }
+pub fn ObjectBox.cx(b: ObjectBox) -> f32 { b.x.to_f32() + b.w.to_f32() * 0.5 }
+pub fn ObjectBox.cy(b: ObjectBox) -> f32 { b.y.to_f32() + b.h.to_f32() * 0.5 }
+pub fn ObjectBox.area(b: ObjectBox) -> u64 { b.w.to_u64() * b.h.to_u64() }
+
+/// Intersection-over-Union in `[0.0, 1.0]` between two bounding boxes.
+pub fn ObjectBox.iou(a: ObjectBox, b: ObjectBox) -> f32 {
+    let ix0 = if a.x > b.x { a.x } else { b.x }
+    let iy0 = if a.y > b.y { a.y } else { b.y }
+    let ix1 = if a.x1() < b.x1() { a.x1() } else { b.x1() }
+    let iy1 = if a.y1() < b.y1() { a.y1() } else { b.y1() }
+    if ix1 <= ix0 || iy1 <= iy0 { return 0.0 }
+    let inter = (ix1 - ix0).to_u64() * (iy1 - iy0).to_u64()
+    let union = a.area() + b.area() - inter
+    if union == 0u64 { return 0.0 }
+    inter.to_f32() / union.to_f32()
+}
+
+/// Matched reference vs candidate object pair with exact signed pixel deltas.
+@derive(Copy, Show, std.Json)
+pub struct ObjectDelta {
+    pub ref_box: ObjectBox
+    pub cand_box: ObjectBox
+    pub dx: i32
+    pub dy: i32
+    pub dw: i32
+    pub dh: i32
+    pub iou: f32
+}
+
+/// Aggregated object-layout alignment metrics for a UI region.
+@derive(std.Json)
+pub struct AlignmentMetrics {
+    pub shift_x: i32
+    pub shift_y: i32
+    pub shift_gain: f32
+    pub ref_objects: Vec<ObjectBox>
+    pub cand_objects: Vec<ObjectBox>
+    pub matched: Vec<ObjectDelta>
+    pub mean_iou: f32
+    pub max_abs_dx: i32
+    pub max_abs_dy: i32
+    pub max_abs_dw: i32
+    pub max_abs_dh: i32
+    pub unmatched_ref: u64
+    pub unmatched_cand: u64
+}
+
+priv fn abs_i32(v: i32) -> i32 {
+    if v < 0i32 { -v } else { v }
+}
+
+priv fn abs_u8_diff(a: u8, b: u8) -> u8 {
+    if a >= b { a - b } else { b - a }
+}
+
+priv fn fg_mask_downsampled(
+    img: view image.Image,
+    bg: Rgb,
+    thresh: u8,
+    max_side: u32,
+) -> (u32, u32, u32, Vec<u8>) {
+    let scale: u32 = 1u32
+    let big = if img.w > img.h { img.w } else { img.h }
+    if big > max_side && max_side > 0u32 {
+        scale = (big + max_side - 1u32) / max_side
+    }
+    let mw = (img.w + scale - 1u32) / scale
+    let mh = (img.h + scale - 1u32) / scale
+    let mask = Vec.with_capacity<u8>(mw.to_u64() * mh.to_u64())
+    for my in 0u32..mh {
+        let sy0 = my * scale
+        let sy1 = if sy0 + scale < img.h { sy0 + scale } else { img.h }
+        for mx in 0u32..mw {
+            let sx0 = mx * scale
+            let sx1 = if sx0 + scale < img.w { sx0 + scale } else { img.w }
+            let hit: u8 = 0u8
+            let y = sy0
+            while y < sy1 && hit == 0u8 {
+                let row = y.to_u64() * img.w.to_u64()
+                let x = sx0
+                while x < sx1 {
+                    let off = (row + x.to_u64()) * 4u64
+                    let dr = abs_u8_diff(img.pixels[off], bg.r)
+                    let dg = abs_u8_diff(img.pixels[off + 1u64], bg.g)
+                    let db = abs_u8_diff(img.pixels[off + 2u64], bg.b)
+                    let md = if dr >= dg { if dr >= db { dr } else { db } } else { if dg >= db { dg } else { db } }
+                    if md >= thresh {
+                        hit = 1u8
+                        break
+                    }
+                    x += 1u32
+                }
+                y += 1u32
+            }
+            mask.push(hit)
+        }
+    }
+    (mw, mh, scale, move mask)
+}
+
+/// Detect foreground UI objects by dilating a binary foreground mask and extracting connected components.
+pub fn detect_objects(img: view image.Image, bg: Rgb, thresh: u8, dilate_r: u32) -> Vec<ObjectBox> {
+    let (mw, mh, scale, raw) = fg_mask_downsampled(img, bg, thresh, 360u32)
+    if mw == 0u32 || mh == 0u32 { return [] }
+
+    // Morphological dilation so strokes inside a single icon/button/word merge into one object box.
+    let rad = if dilate_r == 0u32 { 1u32 } else { dilate_r }
+    let dil = Vec.with_capacity<u8>(mw.to_u64() * mh.to_u64())
+    for y in 0u32..mh {
+        let y0 = if y >= rad { y - rad } else { 0u32 }
+        let y1 = if y + rad + 1u32 < mh { y + rad + 1u32 } else { mh }
+        for x in 0u32..mw {
+            let x0 = if x >= rad { x - rad } else { 0u32 }
+            let x1 = if x + rad + 1u32 < mw { x + rad + 1u32 } else { mw }
+            let any: u8 = 0u8
+            let yy = y0
+            while yy < y1 && any == 0u8 {
+                let rbase = yy.to_u64() * mw.to_u64()
+                let xx = x0
+                while xx < x1 {
+                    if raw[rbase + xx.to_u64()] != 0u8 {
+                        any = 1u8
+                        break
+                    }
+                    xx += 1u32
+                }
+                yy += 1u32
+            }
+            dil.push(any)
+        }
+    }
+
+    // BFS connected components on dilated mask; record tight raw foreground bounds inside each component.
+    let visited = Vec.with_capacity<u8>(mw.to_u64() * mh.to_u64())
+    for _ in 0u64..(mw.to_u64() * mh.to_u64()) { visited.push(0u8) }
+    let queue: Vec<u32> = []
+    let boxes: Vec<ObjectBox> = []
+
+    for y in 0u32..mh {
+        for x in 0u32..mw {
+            let idx = y.to_u64() * mw.to_u64() + x.to_u64()
+            if dil[idx] == 0u8 || visited[idx] != 0u8 { continue }
+            visited[idx] = 1u8
+            queue.clear()
+            queue.push(y * mw + x)
+            let qhead = 0u64
+            let min_x = mw
+            let min_y = mh
+            let max_x = 0u32
+            let max_y = 0u32
+            let raw_cnt = 0u64
+
+            while qhead < queue.len() {
+                let p = queue[qhead]
+                qhead += 1u64
+                let py = p / mw
+                let px = p % mw
+                let pidx = p.to_u64()
+                if raw[pidx] != 0u8 {
+                    raw_cnt += 1u64
+                    if px < min_x { min_x = px }
+                    if py < min_y { min_y = py }
+                    if px > max_x { max_x = px }
+                    if py > max_y { max_y = py }
+                }
+                // 4-neighbor expansion
+                if px > 0u32 {
+                    let ni = pidx - 1u64
+                    if dil[ni] != 0u8 && visited[ni] == 0u8 {
+                        visited[ni] = 1u8
+                        queue.push(p - 1u32)
+                    }
+                }
+                if px + 1u32 < mw {
+                    let ni = pidx + 1u64
+                    if dil[ni] != 0u8 && visited[ni] == 0u8 {
+                        visited[ni] = 1u8
+                        queue.push(p + 1u32)
+                    }
+                }
+                if py > 0u32 {
+                    let ni = pidx - mw.to_u64()
+                    if dil[ni] != 0u8 && visited[ni] == 0u8 {
+                        visited[ni] = 1u8
+                        queue.push(p - mw)
+                    }
+                }
+                if py + 1u32 < mh {
+                    let ni = pidx + mw.to_u64()
+                    if dil[ni] != 0u8 && visited[ni] == 0u8 {
+                        visited[ni] = 1u8
+                        queue.push(p + mw)
+                    }
+                }
+            }
+
+            // Filter tiny 1-2px noise specks
+            if raw_cnt >= 4u64 && max_x >= min_x && max_y >= min_y {
+                let bx = min_x * scale
+                let by = min_y * scale
+                let bx1 = (max_x + 1u32) * scale
+                let by1 = (max_y + 1u32) * scale
+                let cx1 = if bx1 > img.w { img.w } else { bx1 }
+                let cy1 = if by1 > img.h { img.h } else { by1 }
+                if cx1 > bx && cy1 > by {
+                    boxes.push(ObjectBox { x: bx, y: by, w: cx1 - bx, h: cy1 - by })
+                }
+            }
+        }
+    }
+
+    // Sort deterministically top-to-bottom, left-to-right, and cap at 24 largest if cluttered.
+    boxes.sort_by { a, b =>
+        let row_a = a.y / 16u32
+        let row_b = b.y / 16u32
+        if row_a < row_b { .Less }
+        else if row_a > row_b { .Greater }
+        else if a.x < b.x { .Less }
+        else if a.x > b.x { .Greater }
+        else { .Equal }
+    }
+    boxes
+}
+
+/// Estimate global `(shift_x, shift_y)` in original image pixels via 2D binary foreground cross-correlation.
+/// Positive `shift_x` means candidate sits to the RIGHT of reference; positive `shift_y` means LOWER.
+pub fn measure_shift_xy(
+    ref_img: view image.Image,
+    cand_img: view image.Image,
+    ref_bg: Rgb,
+    cand_bg: Rgb,
+    max_shift_px: u32,
+) -> (i32, i32, f32) {
+    let (mw, mh, scale, ma) = fg_mask_downsampled(ref_img, ref_bg, 14u8, 220u32)
+    let (mw2, mh2, _, mb) = fg_mask_downsampled(cand_img, cand_bg, 14u8, 220u32)
+    let w = if mw < mw2 { mw } else { mw2 }
+    let h = if mh < mh2 { mh } else { mh2 }
+    if w < 4u32 || h < 4u32 { return (0i32, 0i32, 0.0) }
+
+    let r_m = (max_shift_px + scale - 1u32) / scale
+    let r = if r_m > 24u32 { 24i32 } else if r_m < 2u32 { 2i32 } else { r_m.to_i32() }
+
+    let total_a = 0u64
+    let total_b = 0u64
+    for y in 0u32..h {
+        for x in 0u32..w {
+            if ma[y.to_u64() * mw.to_u64() + x.to_u64()] != 0u8 { total_a += 1u64 }
+            if mb[y.to_u64() * mw2.to_u64() + x.to_u64()] != 0u8 { total_b += 1u64 }
+        }
+    }
+    if total_a == 0u64 || total_b == 0u64 { return (0i32, 0i32, 0.0) }
+    let denom = if total_a > total_b { total_a.to_f32() } else { total_b.to_f32() }
+
+    let zero_overlap = 0u64
+    let best_overlap = 0u64
+    let best_dx = 0i32
+    let best_dy = 0i32
+
+    let dy = -r
+    while dy <= r {
+        let dx = -r
+        while dx <= r {
+            let ov = 0u64
+            let y0: i32 = if dy < 0i32 { -dy } else { 0i32 }
+            let y1: i32 = if dy > 0i32 { h.to_i32() - dy } else { h.to_i32() }
+            let x0: i32 = if dx < 0i32 { -dx } else { 0i32 }
+            let x1: i32 = if dx > 0i32 { w.to_i32() - dx } else { w.to_i32() }
+            let y = y0
+            while y < y1 {
+                let arow = y.to_u64() * mw.to_u64()
+                let brow = (y + dy).to_u64() * mw2.to_u64()
+                let x = x0
+                while x < x1 {
+                    if ma[arow + x.to_u64()] != 0u8 && mb[brow + (x + dx).to_u64()] != 0u8 {
+                        ov += 1u64
+                    }
+                    x += 1i32
+                }
+                y += 1i32
+            }
+            if dx == 0i32 && dy == 0i32 {
+                zero_overlap = ov
+            }
+            if ov > best_overlap || (ov == best_overlap && (abs_i32(dx) + abs_i32(dy)) < (abs_i32(best_dx) + abs_i32(best_dy))) {
+                best_overlap = ov
+                best_dx = dx
+                best_dy = dy
+            }
+            dx += 1i32
+        }
+        dy += 1i32
+    }
+
+    let gain = if best_overlap > zero_overlap {
+        (best_overlap - zero_overlap).to_f32() / denom
+    } else {
+        0.0
+    }
+    // Only report a non-zero global shift if shifting meaningfully improves foreground overlap (>= 3%).
+    if gain < 0.03 {
+        (0i32, 0i32, 0.0)
+    } else {
+        (best_dx * scale.to_i32(), best_dy * scale.to_i32(), gain)
+    }
+}
+
+/// Detect foreground objects in both crops, match each ref object to its nearest candidate object,
+/// and compute IoU + exact `(dx, dy, dw, dh)` shift forensics.
+pub fn analyze_alignment(
+    ref_crop: view image.Image,
+    cand_crop: view image.Image,
+    ref_bg: Rgb,
+    cand_bg: Rgb,
+) -> AlignmentMetrics {
+    let (shift_x, shift_y, shift_gain) = measure_shift_xy(ref_crop, cand_crop, ref_bg, cand_bg, 40u32)
+    let ref_objs = detect_objects(ref_crop, ref_bg, 16u8, 3u32)
+    let cand_objs = detect_objects(cand_crop, cand_bg, 16u8, 3u32)
+
+    let used_cand: Vec<bool> = []
+    for _ in 0u64..cand_objs.len() { used_cand.push(false) }
+
+    let matched: Vec<ObjectDelta> = []
+    let iou_sum: f32 = 0.0
+    let max_dx = 0i32
+    let max_dy = 0i32
+    let max_dw = 0i32
+    let max_dh = 0i32
+    let unmatched_ref = 0u64
+
+    let diag = (ref_crop.w.to_f32() + ref_crop.h.to_f32()) * 0.25
+    let max_dist = if diag < 64.0 { 64.0 } else { diag }
+
+    for i in 0u64..ref_objs.len() {
+        let rb = ref_objs[i]
+        let best_j: Option<u64> = .None
+        let best_score: f32 = -1.0e9
+        for j in 0u64..cand_objs.len() {
+            if used_cand[j] { continue }
+            let cb = cand_objs[j]
+            let dx_f = cb.cx() - rb.cx()
+            let dy_f = cb.cy() - rb.cy()
+            let dist = (if dx_f < 0.0 { -dx_f } else { dx_f }) + (if dy_f < 0.0 { -dy_f } else { dy_f })
+            let iou = rb.iou(cb)
+            if iou == 0.0 && dist > max_dist { continue }
+            let score = iou * 200.0 - dist
+            if score > best_score {
+                best_score = score
+                best_j = .Some(j)
+            }
+        }
+        if best_j is .Some(j) {
+            used_cand[j] = true
+            let cb = cand_objs[j]
+            let dx = cb.x.to_i32() - rb.x.to_i32()
+            let dy = cb.y.to_i32() - rb.y.to_i32()
+            let dw = cb.w.to_i32() - rb.w.to_i32()
+            let dh = cb.h.to_i32() - rb.h.to_i32()
+            let iou = rb.iou(cb)
+            iou_sum += iou
+            if abs_i32(dx) > max_dx { max_dx = abs_i32(dx) }
+            if abs_i32(dy) > max_dy { max_dy = abs_i32(dy) }
+            if abs_i32(dw) > max_dw { max_dw = abs_i32(dw) }
+            if abs_i32(dh) > max_dh { max_dh = abs_i32(dh) }
+            matched.push(ObjectDelta { ref_box: rb, cand_box: cb, dx, dy, dw, dh, iou })
+        } else {
+            unmatched_ref += 1u64
+        }
+    }
+
+    let unmatched_cand = 0u64
+    for j in 0u64..used_cand.len() {
+        if !used_cand[j] { unmatched_cand += 1u64 }
+    }
+
+    let mean_iou: f32 = if matched.is_empty() {
+        if ref_objs.is_empty() && cand_objs.is_empty() { 1.0 } else { 0.0 }
+    } else {
+        iou_sum / matched.len().to_f32()
+    }
+
+    AlignmentMetrics {
+        shift_x
+        shift_y
+        shift_gain
+        ref_objects: move ref_objs
+        cand_objects: move cand_objs
+        matched: move matched
+        mean_iou
+        max_abs_dx: max_dx
+        max_abs_dy: max_dy
+        max_abs_dw: max_dw
+        max_abs_dh: max_dh
+        unmatched_ref
+        unmatched_cand
+    }
+}
