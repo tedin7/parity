@@ -1,0 +1,38 @@
+# parity
+
+> Pure-Blood component-by-component UI parity comparator: design-token diffing, region-level pixel forensics, contact sheets, and ranked reports.
+
+## Install
+
+- `blood pkg add github:tedin7/parity@v0.2.0`
+- Repository: https://github.com/tedin7/parity
+- Package name: `parity`
+- Capabilities: caps: [] (no grants, no unsafe, no FFI; depends only on Blood's official image package)
+- Toolchain verified: Blood 0.0.28
+
+## What It Does
+
+- Design-token and numeric geometry comparisons with configurable minor/mismatch thresholds.
+- Normalized component region forensics combining luminance percentiles, dark-pixel/accent ratios, 3×3 Sobel cosine similarity, cross-correlation shift, connected-component IoU, and `image.diff`.
+- Self-contained PNG contact sheets requiring zero system fonts (embedded 5×7 ASCII font).
+- Worst-first Markdown and JSON reports with `caps: []`.
+
+## Key API
+
+- `parity.compare_palette` / `compare_metric` / `parse_hex_rgb` — static design-token audits.
+- `parity.compare_frames` / `compare_png_bytes` — normalized `[0..1]` region pixel forensics.
+- `parity.render_contact_sheet_png` — self-contained visual comparison PNG with optional diff heatmap.
+- `parity.format_markdown` / `format_json` — ranked audit output.
+
+## Verification
+
+- `blood check --all-errors`, `blood lint`, `BLOOD_NO_VERDICT_CACHE=1 blood test`
+
+## Docs & Onboarding
+
+- [README](README.md): Overview, examples, and limits
+- [JOIN.md](JOIN.md): One-line coding-agent prompt and contributor quickstart
+- [docs/ROADMAP.md](docs/ROADMAP.md): Current capabilities and planned expansion
+- [CONTRIBUTING.md](CONTRIBUTING.md): Project layout, local checks, and PR checklist
+- [Issues](https://github.com/tedin7/parity/issues): Scoped `good first issue` and `help wanted` tasks
+- [Discussions](https://github.com/tedin7/parity/discussions): Design ideas and questions

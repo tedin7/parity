@@ -2,6 +2,8 @@
 
 [![BloodPkg](https://bloodpkg.org/badge/tedin7/parity.svg)](https://bloodpkg.org/pkg/tedin7/parity/)
 
+[![CI](https://github.com/tedin7/parity/actions/workflows/ci.yml/badge.svg)](https://github.com/tedin7/parity/actions/workflows/ci.yml) &nbsp; [Roadmap](docs/ROADMAP.md) · [Join with an agent](JOIN.md) · [Contributing](CONTRIBUTING.md) · [llms.txt](llms.txt)
+
 Pure-Blood component-by-component UI parity comparator: design-token diffing, region-level pixel forensics, visual side-by-side contact sheets (with optional pixel-delta heatmap), and ranked Markdown / JSON audit reports.
 
 Zero `unsafe`, zero FFI, `caps: []` — depends only on Blood's official `image` package.
