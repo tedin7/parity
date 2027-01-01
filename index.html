@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>parity — Forensic Visual &amp; Design-Token Diff Lab in Pure Blood</title>
+  <meta name="description" content="parity v0.2.0 is a pure-Blood (caps: []) UI parity comparator with design-token diffing, 3×3 Sobel gradient cosine similarity, 2D shift detection, connected-component IoU, and self-contained PNG contact sheets.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="parity — Forensic Visual Diff Lab">
+  <meta property="og:description" content="Region-level pixel forensics, Sobel cosine, shift/IoU matching, and embedded 5×7 font PNG contact sheets in pure Blood (caps: []).">
+  <meta property="og:url" content="https://tedin7.github.io/parity/">
+  <meta property="og:image" content="https://tedin7.github.io/parity/site/share.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="parity — Pure-Blood Visual Diff Lab">
+  <meta name="twitter:description" content="caps: [] · 3×3 Sobel · 2D shift · IoU · PNG contact sheets · 0 unsafe.">
+  <meta name="twitter:image" content="https://tedin7.github.io/parity/site/share.png">
+  <link rel="canonical" href="https://tedin7.github.io/parity/">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23121417' stroke='%2322d3ee' stroke-width='2'/%3E%3Ccircle cx='14' cy='14' r='6' fill='none' stroke='%23f43f5e' stroke-width='2.5'/%3E%3Cline x1='18.5' y1='18.5' x2='24' y2='24' stroke='%23f43f5e' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      --bg: #121417;
+      --surface: #181b20;
+      --surface-2: #1f242b;
+      --grid: rgba(148, 163, 184, 0.08);
+      --border: #2c333d;
+      --text: #e5e9f0;
+      --muted: #9aa5b4;
+      --cyan: #22d3ee;
+      --magenta: #f43f5e;
+      --amber: #f59e0b;
+      --font-mono: ui-monospace, SFMono-Regular, "Liberation Mono", Menlo, monospace;
+      --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html { overflow-x: clip; scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background-color: var(--bg);
+      background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+      background-size: 28px 28px;
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 16px;
+      line-height: 1.58;
+      overflow-x: clip;
+    }
+    .num { font-variant-numeric: tabular-nums; }
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
+    header.lab-bar {
+      position: sticky; top: 0; z-index: 20;
+      background: rgba(18, 20, 23, 0.92);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(8px);
+    }
+    .bar-inner { display: flex; align-items: center; justify-content: space-between; height: 56px; gap: 14px; flex-wrap: wrap; }
+    .brand { font-family: var(--font-mono); font-weight: 800; font-size: 18px; color: var(--text); display: flex; align-items: center; gap: 10px; }
+    .reticle { width: 12px; height: 12px; border: 2px solid var(--magenta); border-radius: 99px; box-shadow: 0 0 10px rgba(244, 63, 94, 0.5); }
+    nav.links { display: flex; gap: 16px; font-family: var(--font-mono); font-size: 13px; }
+    nav.links a { color: var(--muted); }
+    nav.links a:hover { color: var(--cyan); text-decoration: none; }
+    .hero { display: grid; grid-template-columns: 1fr 1.05fr; gap: 30px; padding: 48px 0 36px; align-items: center; border-bottom: 1px solid var(--border); }
+    .tag {
+      display: inline-block; font-family: var(--font-mono); font-size: 12px; font-weight: 700;
+      color: var(--cyan); border: 1px solid rgba(34, 211, 238, 0.45); background: rgba(34, 211, 238, 0.08);
+      padding: 4px 10px; border-radius: 4px;
+    }
+    h1 { font-family: var(--font-mono); font-size: clamp(2rem, 4.3vw, 3.1rem); line-height: 1.08; letter-spacing: -0.03em; margin: 14px 0 14px; }
+    .lead { color: var(--muted); font-size: 16px; max-width: 56ch; margin: 0 0 20px; }
+    .copy-bar {
+      display: flex; align-items: center; gap: 10px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+      padding: 9px 12px; font-family: var(--font-mono); font-size: 13px; overflow-x: auto;
+    }
+    .copy-bar code { flex: 1; white-space: nowrap; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-height: 36px; padding: 0 14px; border-radius: 4px; border: 1px solid var(--border);
+      background: var(--surface-2); color: var(--text); font-family: var(--font-mono);
+      font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;
+    }
+    .btn:hover { border-color: var(--cyan); }
+    .btn.primary { background: var(--cyan); color: #0b141a; border-color: var(--cyan); }
+    .btn.mag { background: var(--magenta); color: #fff5f7; border-color: var(--magenta); }
+    .video-box { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; box-shadow: 0 18px 44px rgba(0,0,0,0.45); }
+    .video-box video { width: 100%; height: auto; display: block; aspect-ratio: 16 / 9; }
+    .video-foot { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-top: 1px solid var(--border); font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+    section { padding: 38px 0; border-bottom: 1px solid var(--border); }
+    h2 { font-family: var(--font-mono); font-size: 22px; margin: 0 0 8px; color: var(--text); }
+    .sub { color: var(--muted); margin: 0 0 20px; max-width: 68ch; font-size: 15px; }
+    .lab-grid { display: grid; grid-template-columns: 0.9fr 1.1fr; gap: 20px; }
+    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 18px; }
+    .slider-row { margin-bottom: 14px; }
+    .slider-row label { display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .slider-row strong { color: var(--text); }
+    input[type="range"] { width: 100%; accent-color: var(--magenta); }
+    .verdict-row {
+      display: grid; grid-template-columns: 112px 1fr auto; gap: 12px; align-items: center;
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
+      padding: 12px 14px; margin-bottom: 10px; font-family: var(--font-mono); font-size: 12px;
+    }
+    .badge { padding: 4px 10px; border-radius: 4px; font-weight: 800; font-size: 11px; border: 1px solid; }
+    .badge.PASS { color: var(--cyan); border-color: var(--cyan); background: rgba(34,211,238,0.12); }
+    .badge.MINOR { color: var(--amber); border-color: var(--amber); background: rgba(245,158,11,0.12); }
+    .badge.MISMATCH { color: var(--magenta); border-color: var(--magenta); background: rgba(244,63,94,0.14); }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+    table { width: 100%; border-collapse: collapse; min-width: 560px; font-size: 14px; }
+    th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { font-family: var(--font-mono); font-size: 12px; color: var(--cyan); background: var(--surface-2); text-transform: uppercase; }
+    tr:last-child td { border-bottom: none; }
+    td code { font-family: var(--font-mono); font-size: 13px; color: var(--magenta); }
+    .issues-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
+    .issue-card { background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--magenta); border-radius: 6px; padding: 16px; display: flex; flex-direction: column; justify-content: space-between; gap: 12px; }
+    footer { padding: 26px 0 40px; color: var(--muted); font-size: 14px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; font-family: var(--font-mono); }
+    @media (max-width: 840px) {
+      .hero, .lab-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 480px) {
+      .verdict-row { grid-template-columns: 1fr auto; }
+      .verdict-row .metrics { grid-column: 1 / -1; }
+      .bar-inner { height: auto; padding: 10px 0; }
+    }
+  </style>
+</head>
+<body>
+<header class="lab-bar">
+  <div class="wrap bar-inner">
+    <a class="brand" href="#top"><span class="reticle"></span>parity</a>
+    <nav class="links">
+      <a href="#sensitivity">Sensitivity Lab</a>
+      <a href="#api">Quick API</a>
+      <a href="#agent">Send your agent</a>
+      <a href="https://github.com/tedin7/parity">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top" class="wrap">
+  <section class="hero">
+    <div>
+      <span class="tag">FORENSIC VISUAL DIFF · v0.2.0 · caps: []</span>
+      <h1>Catch every pixel shift before users do.</h1>
+      <p class="lead">Component-by-component UI parity comparator in pure Blood: design-token audits, 90th-percentile background delta, <code>p01</code>/<code>p05</code> ink luminance, 3×3 Sobel cosine similarity, 2D shift detection, IoU bounding-box matching, and self-contained PNG contact sheets.</p>
+      <div class="copy-bar">
+        <code id="install-cmd">blood pkg add github:tedin7/parity@v0.2.0</code>
+        <button class="btn primary" data-copy="install-cmd">Copy</button>
+      </div>
+    </div>
+    <div class="video-box">
+      <video id="demo-video" autoplay loop muted playsinline poster="site/share.png" aria-label="Animated side-by-side UI screenshot comparison and heatmap diff">
+        <source src="site/demo.mp4" type="video/mp4">
+      </video>
+      <div class="video-foot">
+        <span>REF | CAND | DIFF HEATMAP · Sobel cosine scan</span>
+        <button class="btn" id="video-toggle" type="button" style="min-height:28px;padding:0 10px;">Pause</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="sensitivity">
+    <h2>Interactive Threshold Sensitivity Previewer</h2>
+    <p class="sub">Adjust <code>parity.Thresholds</code> (defaults match <code>types.blood</code>) to see how 4 realistic UI regions shift between <code>PASS</code>, <code>MINOR</code>, and <code>MISMATCH</code>.</p>
+    <div class="lab-grid">
+      <div class="panel">
+        <div class="slider-row">
+          <label for="t-bg"><span>bg_mismatch (minor = half)</span><strong class="num" id="l-bg">6</strong></label>
+          <input id="t-bg" type="range" min="2" max="20" step="1" value="6">
+        </div>
+        <div class="slider-row">
+          <label for="t-edge"><span>edge_minor (Sobel cosine)</span><strong class="num" id="l-edge">0.55</strong></label>
+          <input id="t-edge" type="range" min="0.20" max="0.98" step="0.02" value="0.55">
+        </div>
+        <div class="slider-row">
+          <label for="t-shift"><span>shift_mismatch_px (2D shift)</span><strong class="num" id="l-shift">7 px</strong></label>
+          <input id="t-shift" type="range" min="2" max="16" step="1" value="7">
+        </div>
+        <div class="slider-row">
+          <label for="t-iou"><span>iou_minor (object bbox)</span><strong class="num" id="l-iou">0.78</strong></label>
+          <input id="t-iou" type="range" min="0.30" max="0.98" step="0.02" value="0.78">
+        </div>
+        <button class="btn" id="reset-thr" type="button">Reset Thresholds.default()</button>
+      </div>
+      <div class="panel">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;font-family:var(--font-mono);font-size:12px;">
+          <span style="color:var(--muted);">AUDIT VERDICTS (4 REGIONS)</span>
+          <strong id="verdict-summary" style="color:var(--cyan);"></strong>
+        </div>
+        <div id="regions-out"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="api">
+    <h2>You need &nbsp;|&nbsp; You write</h2>
+    <p class="sub">Zero <code>unsafe</code>, zero FFI, <code>caps: []</code> — depends only on Blood's official <code>image</code> package.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>You need</th><th>You write</th></tr></thead>
+        <tbody>
+          <tr><td>Static palette / metric audit</td><td><code>parity.compare_palette(...)</code> / <code>parity.compare_metric(...)</code></td></tr>
+          <tr><td>Region-level frame forensics</td><td><code>parity.compare_frames(ref_img, cand_img, specs, Thresholds.default())</code></td></tr>
+          <tr><td>Direct PNG bytes comparison</td><td><code>parity.compare_png_bytes(ref_png, cand_png, specs, thr)</code></td></tr>
+          <tr><td>Side-by-side PNG contact sheet</td><td><code>parity.render_contact_sheet_png(ref, cand, specs, regions, opts)</code></td></tr>
+          <tr><td>Worst-first Markdown / JSON report</td><td><code>parity.format_markdown(report)</code> / <code>parity.format_json(report)</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h3 style="margin:22px 0 8px;font-family:var(--font-mono);font-size:16px;">Install the Agent Skill</h3>
+    <div class="copy-bar">
+      <code id="skill-cmd">npx skills add tedin7/parity</code>
+      <button class="btn mag" data-copy="skill-cmd">Copy</button>
+    </div>
+  </section>
+
+  <section id="agent">
+    <h2>Send your agent</h2>
+    <p class="sub">Open issues fetched live from GitHub. Copy a ready prompt for your agent.</p>
+    <div class="issues-grid" id="issues-list"></div>
+  </section>
+</main>
+
+<footer class="wrap">
+  <span>parity · MIT License · Pure-Blood visual forensics</span>
+  <span><a href="https://github.com/tedin7/parity">GitHub</a> · <a href="https://github.com/tedin7/parity/blob/main/docs/ROADMAP.md">Roadmap</a> · <a href="https://github.com/tedin7/parity/blob/main/SECURITY.md">Security</a> · <a href="https://github.com/tedin7/parity/blob/main/CHANGELOG.md">Changelog</a></span>
+</footer>
+
+<script>
+(() => {
+  const video = document.getElementById('demo-video');
+  const vbtn = document.getElementById('video-toggle');
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { video.pause(); vbtn.textContent = 'Play'; }
+  vbtn.addEventListener('click', () => {
+    if (video.paused) { video.play(); vbtn.textContent = 'Pause'; } else { video.pause(); vbtn.textContent = 'Play'; }
+  });
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-copy]');
+    if (!btn) return;
+    const el = document.getElementById(btn.getAttribute('data-copy'));
+    if (!el) return;
+    navigator.clipboard.writeText(el.textContent.trim()).then(() => {
+      const old = btn.textContent; btn.textContent = 'Copied'; setTimeout(() => btn.textContent = old, 1400);
+    });
+  });
+
+  const REGIONS = [
+    { name: 'Header',      bg: 1, edge: 0.98, shift: 0,  iou: 0.99 },
+    { name: 'Hero Title',  bg: 4, edge: 0.72, shift: 2,  iou: 0.84 },
+    { name: 'Primary CTA', bg: 2, edge: 0.28, shift: 10, iou: 0.42 },
+    { name: 'Card Grid',   bg: 3, edge: 0.88, shift: 4,  iou: 0.75 },
+  ];
+  const elBg = document.getElementById('t-bg');
+  const elEdge = document.getElementById('t-edge');
+  const elShift = document.getElementById('t-shift');
+  const elIou = document.getElementById('t-iou');
+  const out = document.getElementById('regions-out');
+  const summary = document.getElementById('verdict-summary');
+  function evalRegions() {
+    const bgMis = Number(elBg.value), bgMin = Math.max(1, Math.floor(bgMis / 2));
+    const edgeMin = Number(elEdge.value), edgeMis = Math.max(0.05, edgeMin - 0.25);
+    const shMis = Number(elShift.value), shMin = Math.max(1, Math.floor(shMis / 2));
+    const iouMin = Number(elIou.value), iouMis = Math.max(0.10, iouMin - 0.23);
+    document.getElementById('l-bg').textContent = bgMis;
+    document.getElementById('l-edge').textContent = edgeMin.toFixed(2);
+    document.getElementById('l-shift').textContent = shMis + ' px';
+    document.getElementById('l-iou').textContent = iouMin.toFixed(2);
+    let counts = { PASS: 0, MINOR: 0, MISMATCH: 0 };
+    out.innerHTML = REGIONS.map(r => {
+      let v = 'PASS';
+      if (r.bg >= bgMis || r.edge < edgeMis || r.shift >= shMis || r.iou < iouMis) v = 'MISMATCH';
+      else if (r.bg >= bgMin || r.edge < edgeMin || r.shift >= shMin || r.iou < iouMin) v = 'MINOR';
+      counts[v]++;
+      return `<div class="verdict-row"><strong>${r.name}</strong><span class="metrics num" style="color:var(--muted);">bg_Δ=${r.bg} · sobel=${r.edge.toFixed(2)} · shift=${r.shift}px · iou=${r.iou.toFixed(2)}</span><span class="badge ${v}">${v}</span></div>`;
+    }).join('');
+    summary.textContent = `${counts.PASS} PASS · ${counts.MINOR} MINOR · ${counts.MISMATCH} MISMATCH`;
+  }
+  [elBg, elEdge, elShift, elIou].forEach(e => e.addEventListener('input', evalRegions));
+  document.getElementById('reset-thr').addEventListener('click', () => {
+    elBg.value = 6; elEdge.value = 0.55; elShift.value = 7; elIou.value = 0.78; evalRegions();
+  });
+  evalRegions();
+
+  const fallback = [
+    { number: 3, title: 'Validate parse_hex_rgb shorthand (#rgb), alpha (#rrggbbaa), and invalid input errors', html_url: 'https://github.com/tedin7/parity/issues/3' },
+    { number: 2, title: 'Add optional ignore-rect mask list to ComponentSpec for dynamic UI regions', html_url: 'https://github.com/tedin7/parity/issues/2' },
+    { number: 1, title: 'Add unit tests for non-ASCII label fallback and long-title truncation in sheet.blood', html_url: 'https://github.com/tedin7/parity/issues/1' },
+  ];
+  const list = document.getElementById('issues-list');
+  function renderIssues(items) {
+    list.innerHTML = items.map(it => {
+      const prompt = `Clone tedin7/parity, read JOIN.md and skills/parity/SKILL.md, and fix issue #${it.number}: "${it.title}". Keep caps: [] and verify with blood check --all-errors && blood test --release.`;
+      const pid = 'ip-' + it.number;
+      return `<div class="issue-card"><div><div style="font-family:var(--font-mono);font-size:12px;color:var(--magenta);font-weight:700;">ISSUE #${it.number}</div><a style="display:block;font-weight:700;color:var(--text);margin-top:4px;" href="${it.html_url}">${it.title.replace(/</g,'&lt;')}</a></div><div style="display:flex;gap:8px;flex-wrap:wrap;"><button class="btn primary" type="button" data-copy="${pid}">Copy agent prompt</button><a class="btn" href="${it.html_url}">Open</a><span id="${pid}" hidden>${prompt.replace(/</g,'&lt;')}</span></div></div>`;
+    }).join('');
+  }
+  fetch('https://api.github.com/repos/tedin7/parity/issues?state=open&per_page=10')
+    .then(r => r.ok ? r.json() : Promise.reject())
+    .then(d => { const p = d.filter(x => !x.pull_request); renderIssues(p.length ? p : fallback); })
+    .catch(() => renderIssues(fallback));
+})();
+</script>
+</body>
+</html>
