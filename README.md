@@ -19,6 +19,15 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
 </p>
 
+<p align="center">
+  <a href="https://tedin7.github.io/parity/">
+    <picture>
+      <source srcset="site/demo.webp" type="image/webp">
+      <img src="site/headline.png" width="800" alt="parity live demo preview">
+    </picture>
+  </a>
+</p>
+
 Pure-Blood component-by-component UI parity comparator: design-token diffing, region-level pixel forensics, visual side-by-side contact sheets (with optional pixel-delta heatmap), and ranked Markdown / JSON audit reports.
 
 Zero `unsafe`, zero FFI, `caps: []` — depends only on Blood's official `image` package.
