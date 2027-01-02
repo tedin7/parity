@@ -1,6 +1,7 @@
 /// Component-by-component visual & design-token parity audit library in pure Blood.
 Package {
     name: "parity"
+    toolchain: "0.0.28"
     version: "0.2.0"
     caps: []
     deps: [
